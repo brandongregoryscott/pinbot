@@ -49,20 +49,19 @@ HELP
 PINBOT_MENTION = /(?<![\w@])@pinbot(?![\w-])/i
 DEBUG_MENTIONS = ENV['PINBOT_DEBUG_MENTIONS'] == 'true'
 
-$bot = Discordrb::Bot.new(token: ENV['BOT_TOKEN'])
 $archive_cache = {}
 $archive_cache_mutex = Mutex.new
 $battle_store = BattleStore.new
 
 PINSWEEPER_DURATION_SECONDS = 30 * 60
-PinsweeperGame = Struct.new(:board, :expires_at, :mutex, :safe_turns)
+PinsweeperGame = Struct.new(:board, :expires_at, :mutex, :safe_turns, :last_player_id)
 $pinsweeper_games = {}
 $pinsweeper_games_mutex = Mutex.new
 $pin_detective_rounds = {}
 $pin_detective_mutex = Mutex.new
 
 def main
-
+  $bot = Discordrb::Bot.new(token: ENV['BOT_TOKEN'])
   $bot.message_update do |event|
     next unless event.message.pinned?
 
@@ -156,54 +155,74 @@ rescue StandardError => error
 end
 
 def handle_pinsweeper_command(event)
+  channel_id = event.channel.id
   board = Pinsweeper.new
   message = event.send_message(board.content, false, nil, nil, nil, nil, board.components)
-  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  game = PinsweeperGame.new(
+    board, Process.clock_gettime(Process::CLOCK_MONOTONIC) + PINSWEEPER_DURATION_SECONDS, Mutex.new, Hash.new(0)
+  )
+  $pinsweeper_games_mutex.synchronize { $pinsweeper_games[message.id] = game }
 
-  $pinsweeper_games_mutex.synchronize do
-    $pinsweeper_games.delete_if { |_id, game| game.expires_at <= now }
-    $pinsweeper_games[message.id] = PinsweeperGame.new(
-      board, now + PINSWEEPER_DURATION_SECONDS, Mutex.new, Hash.new(0)
-    )
+  Thread.new do
+    delay = game.expires_at - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    sleep(delay) if delay.positive?
+    game.mutex.synchronize { finish_pinsweeper_game(channel_id, message, game, expired: true) }
+  rescue StandardError => e
+    warn("Pinsweeper timer failed: #{e.class}: #{e.message}")
   end
 end
 
 def handle_pinsweeper_button(event)
   message_id = event.message.id
   game = $pinsweeper_games_mutex.synchronize { $pinsweeper_games[message_id] }
-  if !game || game.expires_at <= Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    return event.respond(content: 'This game has ended. Mention me with `pinsweeper` to start a new game.',
-                         ephemeral: true)
-  end
+  return respond_pinsweeper_ended(event) if !game || game.expires_at <= Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
   unless game.mutex.try_lock
     return event.respond(content: 'A move is in progress. Try again in a moment.', ephemeral: true)
   end
 
   begin
+    active = $pinsweeper_games_mutex.synchronize { $pinsweeper_games[message_id].equal?(game) }
+    return respond_pinsweeper_ended(event) unless active && Process.clock_gettime(Process::CLOCK_MONOTONIC) < game.expires_at
+
     cell = Pinsweeper::BUTTON_ID.match(event.custom_id)[1].to_i
     board = game.board.reveal(cell)
     return event.respond(content: 'That square can no longer be revealed.', ephemeral: true) unless board
 
-    event.update_message(content: board.content, components: board.components)
-    game.board = board
     player_id = event.user.id
+    event.update_message(content: board.content(last_player_id: player_id), components: board.components,
+                         allowed_mentions: { parse: [] })
+    game.board = board
+    game.last_player_id = player_id
     game.safe_turns[player_id] += board.finished? && !board.won? ? 0 : 1
     return unless board.finished?
 
-    $pinsweeper_games_mutex.synchronize { $pinsweeper_games.delete(message_id) }
-    outcome = if board.won?
-                "🎉 <@#{player_id}> won the board by clearing the last safe square!"
-              else
-                "📌 <@#{player_id}> lost the board by uncovering a pin."
-              end
-    turns = game.safe_turns.sort_by { |id, count| [-count, id] }.map do |id, count|
-      "<@#{id}> · #{count} #{count == 1 ? 'turn' : 'turns'}"
-    end
-    $bot.send_message(event.channel_id, [outcome, '', '**Successful turns**', *turns].join("\n"),
-                      false, nil, nil, false, event.message)
+    finish_pinsweeper_game(event.channel_id, event.message, game)
   ensure
     game.mutex.unlock
+  end
+end
+
+def respond_pinsweeper_ended(event)
+  event.respond(content: 'This game has ended. Mention me with `pinsweeper` to start a new game.',
+                ephemeral: true)
+end
+
+# Call with the game mutex held so an expiry edit cannot race an accepted move.
+def finish_pinsweeper_game(channel_id, message, game, expired: false)
+  finished = $pinsweeper_games_mutex.synchronize do
+    $pinsweeper_games.delete(message.id) if $pinsweeper_games[message.id].equal?(game)
+  end
+  return unless finished
+
+  board = game.board
+  result = board.result(last_player_id: game.last_player_id, safe_turns: game.safe_turns, expired: expired)
+  begin
+    if expired
+      message.edit(board.content(last_player_id: game.last_player_id, expired: true), nil, board.components(disabled: true))
+    end
+  ensure
+    $bot.send_message(channel_id, result, false, nil, nil, { parse: ['users'], replied_user: false }, message)
   end
 end
 
@@ -230,11 +249,9 @@ def handle_pin_detective_command(event)
 
   clue = pin_embed(pin, include_source: false)
   message = event.send_message(
-    "**Pin Detective** · What year is this pin from? The round ends after #{BATTLE_VOTER_COUNT} guesses " \
-    "or #{BATTLE_DURATION_SECONDS / 60} minutes.",
-    false, [clue], nil, false, nil, round.components
+    round.content, false, [clue], nil, false, nil, round.components
   )
-  $pin_detective_mutex.synchronize { round.start(message, clue: clue) }
+  round.mutex.synchronize { round.start(message, clue: clue) }
   Thread.new do
     delay = round.deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
     sleep(delay) if delay.positive?
@@ -244,16 +261,21 @@ def handle_pin_detective_command(event)
   end
 rescue StandardError
   if reserved
-    $pin_detective_mutex.synchronize { $pin_detective_rounds.delete(channel_id) }
+    $pin_detective_mutex.synchronize do
+      $pin_detective_rounds.delete(channel_id) if $pin_detective_rounds[channel_id].equal?(round)
+    end
   end
   raise
 end
 
 def handle_pin_detective_guess(event)
+  channel_id = event.channel_id
   year = PinDetective::BUTTON_ID.match(event.custom_id)[1].to_i
-  round, result = $pin_detective_mutex.synchronize do
-    active = $pin_detective_rounds[event.channel_id]
-    [active, active&.guess(message_id: event.message.id, user_id: event.user.id, year: year)]
+  round = $pin_detective_mutex.synchronize { $pin_detective_rounds[channel_id] }
+  result = round&.mutex&.synchronize do
+    if active_pin_detective_round?(channel_id, round)
+      round.guess(message_id: event.message.id, user_id: event.user.id, year: year)
+    end
   end
   response = case result
              when :accepted, :complete then "Guess recorded for #{year}."
@@ -263,17 +285,35 @@ def handle_pin_detective_guess(event)
              end
   event.respond(content: response, ephemeral: true)
 ensure
-  finish_pin_detective_round(event.channel_id, round) if result == :complete
+  case result
+  when :accepted
+    round.mutex.synchronize do
+      if active_pin_detective_round?(channel_id, round)
+        round.message.edit(round.content, [round.clue], round.components)
+      end
+    end
+  when :complete
+    finish_pin_detective_round(channel_id, round)
+  end
+end
+
+def active_pin_detective_round?(channel_id, round)
+  $pin_detective_mutex.synchronize { $pin_detective_rounds[channel_id].equal?(round) }
 end
 
 def finish_pin_detective_round(channel_id, round)
-  result = $pin_detective_mutex.synchronize do
-    next unless $pin_detective_rounds[channel_id].equal?(round)
+  round.mutex.synchronize do
+    finished = $pin_detective_mutex.synchronize do
+      $pin_detective_rounds.delete(channel_id) if $pin_detective_rounds[channel_id].equal?(round)
+    end
+    next unless finished
 
-    $pin_detective_rounds.delete(channel_id)
-    round.result
+    begin
+      round.message.edit(round.summary, [round.clue], [])
+    ensure
+      $bot.send_message(channel_id, round.result, false, nil, nil, { parse: ['users'], replied_user: false }, round.message)
+    end
   end
-  round.message.edit(result, [round.clue], []) if result
 end
 
 def random_detective_pin(event)
@@ -728,4 +768,4 @@ def get_imported_pin_timestamp(pin)
   imported_pin_timestamp(pin, date)
 end
 
-main
+main if $PROGRAM_NAME == __FILE__
