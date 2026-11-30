@@ -55,7 +55,7 @@ $archive_cache_mutex = Mutex.new
 $battle_store = BattleStore.new
 
 PINSWEEPER_DURATION_SECONDS = 30 * 60
-PinsweeperGame = Struct.new(:board, :expires_at, :mutex)
+PinsweeperGame = Struct.new(:board, :expires_at, :mutex, :safe_turns)
 $pinsweeper_games = {}
 $pinsweeper_games_mutex = Mutex.new
 $pin_detective_rounds = {}
@@ -163,7 +163,7 @@ def handle_pinsweeper_command(event)
   $pinsweeper_games_mutex.synchronize do
     $pinsweeper_games.delete_if { |_id, game| game.expires_at <= now }
     $pinsweeper_games[message.id] = PinsweeperGame.new(
-      board, now + PINSWEEPER_DURATION_SECONDS, Mutex.new
+      board, now + PINSWEEPER_DURATION_SECONDS, Mutex.new, Hash.new(0)
     )
   end
 end
@@ -187,7 +187,21 @@ def handle_pinsweeper_button(event)
 
     event.update_message(content: board.content, components: board.components)
     game.board = board
-    $pinsweeper_games_mutex.synchronize { $pinsweeper_games.delete(message_id) } if board.finished?
+    player_id = event.user.id
+    game.safe_turns[player_id] += board.finished? && !board.won? ? 0 : 1
+    return unless board.finished?
+
+    $pinsweeper_games_mutex.synchronize { $pinsweeper_games.delete(message_id) }
+    outcome = if board.won?
+                "🎉 <@#{player_id}> won the board by clearing the last safe square!"
+              else
+                "📌 <@#{player_id}> lost the board by uncovering a pin."
+              end
+    turns = game.safe_turns.sort_by { |id, count| [-count, id] }.map do |id, count|
+      "<@#{id}> · #{count} #{count == 1 ? 'turn' : 'turns'}"
+    end
+    $bot.send_message(event.channel_id, [outcome, '', '**Successful turns**', *turns].join("\n"),
+                      false, nil, nil, false, event.message)
   ensure
     game.mutex.unlock
   end
