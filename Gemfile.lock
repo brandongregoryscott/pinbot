@@ -28,7 +28,6 @@ GEM
       logger
       mime-types-data (~> 3.2025, >= 3.2025.0507)
     mime-types-data (3.2025.0805)
-    mini_portile2 (2.8.9)
     mutex_m (0.3.0)
     netrc (0.11.0)
     opus-ruby (1.0.1)
@@ -38,8 +37,6 @@ GEM
       http-cookie (>= 1.0.2, < 2.0)
       mime-types (>= 1.16, < 4.0)
       netrc (~> 0.8)
-    sqlite3 (2.7.4)
-      mini_portile2 (~> 2.8.0)
     websocket (1.2.11)
     websocket-client-simple (0.9.0)
       base64
@@ -53,7 +50,6 @@ PLATFORMS
 
 DEPENDENCIES
   discordrb!
-  sqlite3 (~> 2.0)
 
 BUNDLED WITH
    2.5.4

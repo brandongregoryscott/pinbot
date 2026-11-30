@@ -7,6 +7,7 @@ require 'json'
 require 'time'
 require_relative 'battle_store'
 require_relative 'pinsweeper'
+require_relative 'pin_detective'
 
 # The final channel number that was imported from Slack
 FINAL_SLACK_CHANNEL_NUMBER = 68
@@ -29,7 +30,6 @@ BATTLE_DURATION_SECONDS = 5 * 60
 BATTLE_VOTER_COUNT = 3
 BATTLE_EMOJI_A = '🅰️'
 BATTLE_EMOJI_B = '🅱️'
-DATABASE_PATH = ENV.fetch('PINBOT_DATABASE_PATH', File.expand_path('../data/pinbot.sqlite3', __dir__))
 
 HELP_MESSAGE = <<~'HELP'
   Mention me with one of the following commands:
@@ -40,6 +40,7 @@ HELP_MESSAGE = <<~'HELP'
   • `b`, `battle` — put two random pins head to head
   • `battle finish` — finish the current battle now
   • `battle cancel` — cancel the current battle
+  • `detective`, `pin detective` — guess the year of an archived pin
   • `pinsweeper` — play a 5×5 game
   • `help` — show this message
 HELP
@@ -51,14 +52,14 @@ DEBUG_MENTIONS = ENV['PINBOT_DEBUG_MENTIONS'] == 'true'
 $bot = Discordrb::Bot.new(token: ENV['BOT_TOKEN'])
 $archive_cache = {}
 $archive_cache_mutex = Mutex.new
-$battle_store = BattleStore.new(DATABASE_PATH)
-$battle_timer_mutex = Mutex.new
-$battle_timer = nil
+$battle_store = BattleStore.new
 
 PINSWEEPER_DURATION_SECONDS = 30 * 60
 PinsweeperGame = Struct.new(:board, :expires_at, :mutex)
 $pinsweeper_games = {}
 $pinsweeper_games_mutex = Mutex.new
+$pin_detective_rounds = {}
+$pin_detective_mutex = Mutex.new
 
 def main
 
@@ -70,7 +71,6 @@ def main
 
   $bot.ready do |_event|
     Discordrb::LOGGER.info("[pinbot-mentions] ready bot_id=#{$bot.profile.id} typed_alias=@Pinbot diagnostics=#{DEBUG_MENTIONS}")
-    restore_active_battle
   end
 
   $bot.reaction_add do |event|
@@ -83,6 +83,10 @@ def main
 
   $bot.button(custom_id: Pinsweeper::BUTTON_ID) do |event|
     handle_pinsweeper_button(event)
+  end
+
+  $bot.button(custom_id: PinDetective::BUTTON_ID) do |event|
+    handle_pin_detective_guess(event)
   end
 
   $bot.message do |event|
@@ -121,6 +125,8 @@ def handle_command_message(event)
 
   handler = if is_help_command?(event.content)
               :handle_help_command
+            elsif %w[detective pin\ detective].include?(command_content(event.content).downcase)
+              :handle_pin_detective_command
             elsif command_content(event.content).casecmp?('pinsweeper')
               :handle_pinsweeper_command
             elsif is_battle_command?(event.content)
@@ -187,6 +193,96 @@ def handle_pinsweeper_button(event)
   end
 end
 
+def handle_pin_detective_command(event)
+  channel_id = event.channel.id
+  if $pin_detective_mutex.synchronize { $pin_detective_rounds.key?(channel_id) }
+    return event.send_message('A Pin Detective round is already underway in this channel.')
+  end
+
+  pin = random_detective_pin(event)
+  return event.send_message('I could not find an archived pin for this round.') unless pin
+
+  round = PinDetective.new(year: pin_timestamp(pin).year, link: pin.link)
+  reserved = $pin_detective_mutex.synchronize do
+    next false if $pin_detective_rounds.key?(channel_id)
+
+    $pin_detective_rounds[channel_id] = round
+    true
+  end
+  return event.send_message('A Pin Detective round is already underway in this channel.') unless reserved
+
+  clue = pin_embed(pin, include_source: false)
+  message = event.send_message(
+    "**Pin Detective** · What year is this pin from? You have #{PinDetective::DURATION} seconds.",
+    false, [clue], nil, false, nil, round.components
+  )
+  $pin_detective_mutex.synchronize { round.start(message.id) }
+  Thread.new do
+    delay = round.deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    sleep(delay) if delay.positive?
+    finish_pin_detective_round(channel_id, round, message, clue)
+  rescue StandardError => e
+    warn("Pin Detective timer failed: #{e.class}: #{e.message}")
+  end
+rescue StandardError
+  if reserved
+    $pin_detective_mutex.synchronize { $pin_detective_rounds.delete(channel_id) }
+  end
+  raise
+end
+
+def handle_pin_detective_guess(event)
+  year = PinDetective::BUTTON_ID.match(event.custom_id)[1].to_i
+  result = $pin_detective_mutex.synchronize do
+    $pin_detective_rounds[event.channel_id]&.guess(message_id: event.message.id, user_id: event.user.id, year: year)
+  end
+  response = case result
+             when :accepted then "Guess recorded for #{year}."
+             when :duplicate then 'You already guessed this round.'
+             when :invalid then 'That year is unavailable for this round.'
+             else 'This Pin Detective round has ended.'
+             end
+  event.respond(content: response, ephemeral: true)
+end
+
+def finish_pin_detective_round(channel_id, round, message, clue)
+  result = $pin_detective_mutex.synchronize do
+    next unless $pin_detective_rounds[channel_id].equal?(round)
+
+    $pin_detective_rounds.delete(channel_id)
+    round.result
+  end
+  message.edit(result, [clue], []) if result
+end
+
+def random_detective_pin(event)
+  channels = event.server.text_channels.select do |channel|
+    /[0-9]+/.match?(channel.name) &&
+      (channel.id == event.channel.id || detective_archive_channel?(channel, event.server.everyone_role))
+  end
+
+  channels.sample(MAX_IMAGE_CHANNEL_ATTEMPTS).each do |channel|
+    pins = is_imported_channel?(channel) ? channel.history(MAX_CHANNEL_HISTORY_AMOUNT) : channel.pins
+    pin = pins.reject do |message|
+      message.content.include?(TIMESTAMP_MESSAGE_PREFIX) ||
+        (message.content.empty? && message.attachments.none?(&:image?))
+    end.sample
+    return pin if pin
+  end
+
+  nil
+end
+
+def detective_archive_channel?(channel, everyone_role)
+  return false if channel.nsfw?
+
+  overwrites = channel.permission_overwrites
+  required = %i[read_messages read_message_history]
+  allowed = everyone_role.permissions.defined_permissions | (overwrites[everyone_role.id]&.allow&.defined_permissions || [])
+  required.all? { |permission| allowed.include?(permission) } &&
+    overwrites.values.none? { |overwrite| (overwrite.deny.defined_permissions & required).any? }
+end
+
 def handle_battle_command(event)
   action = battle_command_action(event.content)
   if action == 'finish'
@@ -231,7 +327,7 @@ def handle_battle_command(event)
     false,
     [pin_embed(pin_a, BATTLE_EMOJI_A), pin_embed(pin_b, BATTLE_EMOJI_B)]
   )
-  $battle_store.attach_message(battle['id'], battle_message.id)
+  return unless $battle_store.attach_message(battle['id'], battle_message.id)
   schedule_battle_timeout(battle['id'], battle['ends_at'])
   battle_message.react(BATTLE_EMOJI_A)
   battle_message.react(BATTLE_EMOJI_B)
@@ -265,7 +361,6 @@ def cancel_active_battle(event)
   cancelled = $battle_store.cancel_battle(battle_id: battle['id'])
   return unless cancelled
 
-  cancel_battle_timer
   event.send_message('The battle has been cancelled.')
 end
 
@@ -292,37 +387,17 @@ def handle_battle_reaction(event, removed:)
   resolve_battle(battle['id'])
 end
 
-def restore_active_battle
-  battle = $battle_store.active_battle
-  return unless battle
-
-  if battle['discord_battle_message_id'].nil?
-    $battle_store.cancel_unposted_battle(battle['id'])
-    return
-  end
-
-  if Time.parse(battle['ends_at']) <= Time.now
-    resolve_battle(battle['id'], timed_out: true)
-  else
-    schedule_battle_timeout(battle['id'], battle['ends_at'])
+def schedule_battle_timeout(battle_id, deadline)
+  Thread.new do
+    sleep_seconds = deadline - Time.now
+    sleep(sleep_seconds) if sleep_seconds.positive?
+    resolve_battle(battle_id)
+  rescue StandardError => e
+    warn("Battle timer failed: #{e.class}: #{e.message}")
   end
 end
 
-def schedule_battle_timeout(battle_id, ends_at)
-  deadline = Time.parse(ends_at)
-  $battle_timer_mutex.synchronize do
-    $battle_timer&.kill
-    $battle_timer = Thread.new do
-      sleep_seconds = deadline - Time.now
-      sleep(sleep_seconds) if sleep_seconds.positive?
-      resolve_battle(battle_id, timed_out: true)
-    rescue StandardError => e
-      warn("Battle timer failed: #{e.class}: #{e.message}")
-    end
-  end
-end
-
-def resolve_battle(battle_id, timed_out: false)
+def resolve_battle(battle_id)
   active = $battle_store.active_battle
   return unless active && active['id'] == battle_id
 
@@ -352,8 +427,6 @@ def resolve_battle(battle_id, timed_out: false)
       winner_embed ? [winner_embed] : nil
     )
   end
-ensure
-  cancel_battle_timer
 end
 
 def winning_pin_embed(pin_id)
@@ -368,15 +441,6 @@ def winning_pin_embed(pin_id)
 rescue StandardError => e
   warn("Could not showcase winning pin: #{e.class}: #{e.message}")
   nil
-end
-
-def cancel_battle_timer
-  $battle_timer_mutex.synchronize do
-    if $battle_timer && $battle_timer != Thread.current
-      $battle_timer.kill
-    end
-    $battle_timer = nil
-  end
 end
 
 def handle_random_command(event)
@@ -478,12 +542,10 @@ def forward_message(event, message, title = nil)
   event.send_message(content, tts, embed, attachments, allowed_mentions, message_reference)
 end
 
-def pin_embed(message, title = nil)
+def pin_embed(message, title = nil, include_source: true)
   author = message.author
-  timestamp = pin_timestamp(message)
-  channel_link = "[##{message.channel.name} • #{timestamp.strftime('%-m/%-d/%Y %l:%M %p')}](#{message.link})"
   message_content = message.content.gsub(/`[0-9]{2}:[0-9]{2}` /, '')
-  attachment = message.attachments.empty? ? nil : message.attachments.first
+  attachment = include_source ? message.attachments.first : message.attachments.find(&:image?)
   image = attachment.nil? ? nil : {
     'proxy_url' => attachment.proxy_url,
     'url' => attachment.url,
@@ -491,19 +553,20 @@ def pin_embed(message, title = nil)
     'height' => attachment.height,
   }
   embed = {
-    'url' => message.link,
     'timestamp' => nil,
     'description' => message_content,
     'author': {
       'name' => author.display_name,
       'icon_url' => author.avatar_url,
     },
-    'image' => image,
-    'fields': [{
-      'name' => '',
-      'value' => channel_link,
-    }]
+    'image' => image
   }
+  if include_source
+    timestamp = pin_timestamp(message)
+    channel_link = "[##{message.channel.name} • #{timestamp.strftime('%-m/%-d/%Y %l:%M %p')}](#{message.link})"
+    embed['url'] = message.link
+    embed['fields'] = [{ 'name' => '', 'value' => channel_link }]
+  end
   embed['title'] = title unless title.nil?
   embed
 end
