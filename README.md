@@ -25,7 +25,11 @@ Battle state, votes, and pin win/loss totals live in memory and reset when Pinbo
 
 ## Pin Detective
 
-Start a round with `@Pinbot detective` and guess which year an archived pin is from. Each player can submit one private guess. After three players have guessed or five minutes have passed, Pinbot reveals the year, the number of correct guesses, and a link to the original pin.
+Start a round with `@Pinbot detective` and guess which year an archived pin is from. The game message shows who has guessed, and each player's guess stays private until the round ends. After three players have guessed or five minutes have passed, Pinbot replies in the channel with the answer, each player's guess and whether it was correct, and a link to the original pin.
+
+## Pinsweeper
+
+Start a shared board with `@Pinbot pinsweeper`. The board shows who took the last turn. When the players clear all safe squares, uncover a pin, or run out of time after 30 minutes, Pinbot replies in the channel with the outcome and each player's successful turn count. A move that reveals several squares counts as one successful turn.
 
 ## Development
 

@@ -2,8 +2,9 @@
 
 class PinDetective
   BUTTON_ID = /\Apin-detective:(\d{4})\z/
+  TITLE = '📌 🕵️ **Pin Detective**'
 
-  attr_reader :message, :clue, :deadline
+  attr_reader :message, :clue, :deadline, :mutex
 
   def initialize(year:, link:, duration:, guess_limit:, current_year: Date.today.year)
     @year = year
@@ -14,6 +15,7 @@ class PinDetective
     nearby_years = (first_year..[year + 3, current_year].min).to_a
     @choices = ([year] + (nearby_years - [year]).sample(3)).shuffle
     @guesses = {}
+    @mutex = Mutex.new
   end
 
   def start(message, clue:, now: monotonic_time)
@@ -42,9 +44,30 @@ class PinDetective
     view
   end
 
-  def result
+  def content
+    players = @guesses.keys.map { |id| "<@#{id}>" }
+    participation = case players.size
+                    when 0 then 'No guesses yet.'
+                    when 1 then "#{players.first} has guessed."
+                    else "#{players[0...-1].join(', ')} and #{players.last} have guessed."
+                    end
+    "#{TITLE} · What year is this pin from? The round ends after #{@guess_limit} guesses " \
+      "or #{@duration / 60} minutes.\n#{participation}"
+  end
+
+  def summary
     correct = @guesses.values.count(@year)
-    "**Pin Detective** · The answer was **#{@year}**. #{correct} of #{@guesses.size} guessed correctly.\n[View the original pin](#{@link})"
+    participation = @guesses.empty? ? 'No guesses were submitted.' : "#{correct} of #{@guesses.size} guessed correctly."
+    "#{TITLE} · The answer was **#{@year}**. #{participation}\n[View the original pin](#{@link})"
+  end
+
+  def result
+    return summary if @guesses.empty?
+
+    guesses = @guesses.map do |id, year|
+      "<@#{id}> guessed #{year} — #{year == @year ? 'correct' : 'incorrect'}."
+    end
+    [summary, '', *guesses].join("\n")
   end
 
   private
