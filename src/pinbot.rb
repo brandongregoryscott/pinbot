@@ -216,7 +216,10 @@ def handle_pin_detective_command(event)
   pin = random_detective_pin(event)
   return event.send_message('I could not find an archived pin for this round.') unless pin
 
-  round = PinDetective.new(year: pin_timestamp(pin).year, link: pin.link)
+  round = PinDetective.new(
+    year: pin_timestamp(pin).year, link: pin.link,
+    duration: BATTLE_DURATION_SECONDS, guess_limit: BATTLE_VOTER_COUNT
+  )
   reserved = $pin_detective_mutex.synchronize do
     next false if $pin_detective_rounds.key?(channel_id)
 
@@ -227,14 +230,15 @@ def handle_pin_detective_command(event)
 
   clue = pin_embed(pin, include_source: false)
   message = event.send_message(
-    "**Pin Detective** · What year is this pin from? You have #{PinDetective::DURATION} seconds.",
+    "**Pin Detective** · What year is this pin from? The round ends after #{BATTLE_VOTER_COUNT} guesses " \
+    "or #{BATTLE_DURATION_SECONDS / 60} minutes.",
     false, [clue], nil, false, nil, round.components
   )
-  $pin_detective_mutex.synchronize { round.start(message.id) }
+  $pin_detective_mutex.synchronize { round.start(message, clue: clue) }
   Thread.new do
     delay = round.deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
     sleep(delay) if delay.positive?
-    finish_pin_detective_round(channel_id, round, message, clue)
+    finish_pin_detective_round(channel_id, round)
   rescue StandardError => e
     warn("Pin Detective timer failed: #{e.class}: #{e.message}")
   end
@@ -247,26 +251,29 @@ end
 
 def handle_pin_detective_guess(event)
   year = PinDetective::BUTTON_ID.match(event.custom_id)[1].to_i
-  result = $pin_detective_mutex.synchronize do
-    $pin_detective_rounds[event.channel_id]&.guess(message_id: event.message.id, user_id: event.user.id, year: year)
+  round, result = $pin_detective_mutex.synchronize do
+    active = $pin_detective_rounds[event.channel_id]
+    [active, active&.guess(message_id: event.message.id, user_id: event.user.id, year: year)]
   end
   response = case result
-             when :accepted then "Guess recorded for #{year}."
+             when :accepted, :complete then "Guess recorded for #{year}."
              when :duplicate then 'You already guessed this round.'
              when :invalid then 'That year is unavailable for this round.'
              else 'This Pin Detective round has ended.'
              end
   event.respond(content: response, ephemeral: true)
+ensure
+  finish_pin_detective_round(event.channel_id, round) if result == :complete
 end
 
-def finish_pin_detective_round(channel_id, round, message, clue)
+def finish_pin_detective_round(channel_id, round)
   result = $pin_detective_mutex.synchronize do
     next unless $pin_detective_rounds[channel_id].equal?(round)
 
     $pin_detective_rounds.delete(channel_id)
     round.result
   end
-  message.edit(result, [clue], []) if result
+  round.message.edit(result, [round.clue], []) if result
 end
 
 def random_detective_pin(event)

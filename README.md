@@ -25,7 +25,7 @@ Battle state, votes, and pin win/loss totals live in memory and reset when Pinbo
 
 ## Pin Detective
 
-Start a round with `@Pinbot detective`. The channel has 60 seconds to guess which year an archived pin is from. Each player can submit one private guess. When time runs out, Pinbot reveals the year, the number of correct guesses, and a link to the original pin.
+Start a round with `@Pinbot detective` and guess which year an archived pin is from. Each player can submit one private guess. After three players have guessed or five minutes have passed, Pinbot reveals the year, the number of correct guesses, and a link to the original pin.
 
 ## Development
 
