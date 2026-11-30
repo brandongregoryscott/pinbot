@@ -13,6 +13,7 @@ Mention the bot or type `@Pinbot` followed by one of the following commands. The
 - `b`, `battle` — puts two random pins head to head
 - `battle finish` — immediately resolves the current battle using its current votes
 - `battle cancel` — closes the current battle without changing wins or losses
+- `pinsweeper` — start a shared 5×5 game and uncover the safe squares
 - `help` — lists all commands and aliases
 
 ## Pin Battles

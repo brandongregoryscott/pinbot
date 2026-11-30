@@ -1,15 +1,15 @@
 # frozen_string_literal: true
 
-class Minesweeper
+class Pinsweeper
   SIZE = 5
-  MINE_COUNT = 5
+  PIN_COUNT = 5
   CELLS = (0...SIZE * SIZE).freeze
-  BUTTON_ID = /\Aminesweeper:(\d{1,2})\z/
+  BUTTON_ID = /\Apinsweeper:(\d{1,2})\z/
 
   def initialize
-    @mines = nil
+    @pins = nil
     @revealed = []
-    @hit_mine = false
+    @hit_pin = false
   end
 
   def reveal(cell)
@@ -21,14 +21,14 @@ class Minesweeper
   end
 
   def finished?
-    @hit_mine || won?
+    @hit_pin || won?
   end
 
   def content
-    return '💥 You hit a mine. Game over.' if @hit_mine
+    return '📌 You uncovered a pin. Game over.' if @hit_pin
     return '🎉 You cleared all the safe squares!' if won?
 
-    "Minesweeper · #{MINE_COUNT} mines\nClick a square to reveal it."
+    "Pinsweeper · #{PIN_COUNT} pins\nClick a square to reveal it."
   end
 
   def components
@@ -36,11 +36,11 @@ class Minesweeper
     CELLS.each_slice(SIZE) do |cells|
       view.row do |row|
         cells.each do |cell|
-          mine = finished? && @mines.include?(cell)
+          pin = finished? && @pins.include?(cell)
           revealed = @revealed.include?(cell)
-          label = revealed ? nearby_mines(cell).to_s : '■'
-          row.button(style: mine ? :danger : :secondary, label: mine ? '💣' : label,
-                     custom_id: "minesweeper:#{cell}", disabled: finished? || revealed)
+          label = revealed ? nearby_pins(cell).to_s : '■'
+          row.button(style: pin ? :danger : :secondary, label: pin ? '📌' : label,
+                     custom_id: "pinsweeper:#{cell}", disabled: finished? || revealed)
         end
       end
     end
@@ -50,9 +50,9 @@ class Minesweeper
   protected
 
   def reveal_cell(cell)
-    @mines ||= (CELLS.to_a - [cell]).sample(MINE_COUNT)
-    if @mines.include?(cell)
-      @hit_mine = true
+    @pins ||= (CELLS.to_a - [cell]).sample(PIN_COUNT)
+    if @pins.include?(cell)
+      @hit_pin = true
       return
     end
 
@@ -63,18 +63,18 @@ class Minesweeper
       next if @revealed.include?(square)
 
       @revealed << square
-      pending.concat(neighbors(square)) if nearby_mines(square).zero?
+      pending.concat(neighbors(square)) if nearby_pins(square).zero?
     end
   end
 
   private
 
   def won?
-    @revealed.size == CELLS.size - MINE_COUNT
+    @revealed.size == CELLS.size - PIN_COUNT
   end
 
-  def nearby_mines(cell)
-    (neighbors(cell) & @mines).size
+  def nearby_pins(cell)
+    (neighbors(cell) & @pins).size
   end
 
   def neighbors(cell)
