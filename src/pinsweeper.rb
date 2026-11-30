@@ -24,9 +24,13 @@ class Pinsweeper
     @hit_pin || won?
   end
 
+  def won?
+    @revealed.size == CELLS.size - PIN_COUNT
+  end
+
   def content
-    return '📌 You uncovered a pin. Game over.' if @hit_pin
-    return '🎉 You cleared all the safe squares!' if won?
+    return '📌 A pin was uncovered. Game over.' if @hit_pin
+    return '🎉 All safe squares cleared!' if won?
 
     "Pinsweeper · #{PIN_COUNT} pins\nClick a square to reveal it."
   end
@@ -39,7 +43,7 @@ class Pinsweeper
           pin = finished? && @pins.include?(cell)
           revealed = @revealed.include?(cell)
           label = revealed ? nearby_pins(cell).to_s : '■'
-          row.button(style: pin ? :danger : :secondary, label: pin ? '📌' : label,
+          row.button(style: :secondary, label: pin ? '📌' : label,
                      custom_id: "pinsweeper:#{cell}", disabled: finished? || revealed)
         end
       end
@@ -68,10 +72,6 @@ class Pinsweeper
   end
 
   private
-
-  def won?
-    @revealed.size == CELLS.size - PIN_COUNT
-  end
 
   def nearby_pins(cell)
     (neighbors(cell) & @pins).size

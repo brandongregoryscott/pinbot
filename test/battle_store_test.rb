@@ -1,20 +1,12 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
-require 'tmpdir'
 require_relative '../src/battle_store'
 
 class BattleStoreTest < Minitest::Test
   def setup
-    @directory = Dir.mktmpdir
-    @path = File.join(@directory, 'pinbot.sqlite3')
-    @store = BattleStore.new(@path)
+    @store = BattleStore.new
     @now = Time.utc(2026, 8, 31, 12)
-  end
-
-  def teardown
-    @store.close
-    FileUtils.remove_entry(@directory)
   end
 
   def test_starts_only_one_active_battle_with_distinct_lazy_pins
@@ -46,12 +38,12 @@ class BattleStoreTest < Minitest::Test
     battle = start_battle
 
     counts = @store.record_vote(
-      battle_id: battle['id'], discord_user_id: 'user-1', pin_id: battle['pin_a_id'], at: @now
+      battle_id: battle['id'], discord_user_id: 'user-1', pin_id: battle['pin_a_id']
     )
     assert_equal({ battle['pin_a_id'] => 1 }, counts)
 
     counts = @store.record_vote(
-      battle_id: battle['id'], discord_user_id: 'user-1', pin_id: battle['pin_b_id'], at: @now + 1
+      battle_id: battle['id'], discord_user_id: 'user-1', pin_id: battle['pin_b_id']
     )
     assert_equal({ battle['pin_b_id'] => 1 }, counts)
   end
@@ -117,7 +109,7 @@ class BattleStoreTest < Minitest::Test
     assert_equal battle['pin_b_id'], result['display_choice_pin_id']
   end
 
-  def test_completed_battle_ignores_late_votes_and_survives_restart
+  def test_completed_battle_ignores_late_votes_and_allows_a_new_battle
     battle = start_battle
     vote(battle, 'one', battle['pin_a_id'])
     @store.resolve(battle_id: battle['id'], ended_at: @now + 1)
@@ -132,21 +124,18 @@ class BattleStoreTest < Minitest::Test
     assert next_battle
     @store.cancel_unposted_battle(next_battle['id'])
 
-    @store.close
-    @store = BattleStore.new(@path)
     assert_equal 1, @store.pin(battle['pin_a_id'])['wins']
     assert_nil @store.active_battle
   end
 
-  def test_active_battle_survives_restart
+  def test_new_store_starts_empty
     battle = start_battle
     @store.attach_message(battle['id'], '555')
-    @store.close
+    assert_equal battle['id'], @store.active_battle_for_message('555')['id']
 
-    @store = BattleStore.new(@path)
-
-    assert_equal battle['id'], @store.active_battle['id']
-    assert_equal '555', @store.active_battle['discord_battle_message_id']
+    new_store = BattleStore.new
+    assert_nil new_store.active_battle
+    assert_nil new_store.pin(battle['pin_a_id'])
   end
 
   def test_concurrent_resolution_has_only_one_winner_and_one_increment
