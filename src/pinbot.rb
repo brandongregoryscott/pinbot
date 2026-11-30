@@ -6,6 +6,7 @@ require 'discordrb'
 require 'json'
 require 'time'
 require_relative 'battle_store'
+require_relative 'minesweeper'
 
 # The final channel number that was imported from Slack
 FINAL_SLACK_CHANNEL_NUMBER = 68
@@ -39,6 +40,7 @@ HELP_MESSAGE = <<~'HELP'
   • `b`, `battle` — put two random pins head to head
   • `battle finish` — finish the current battle now
   • `battle cancel` — cancel the current battle
+  • `minesweeper` — play a 5×5 game
   • `help` — show this message
 HELP
 
@@ -52,6 +54,11 @@ $archive_cache_mutex = Mutex.new
 $battle_store = BattleStore.new(DATABASE_PATH)
 $battle_timer_mutex = Mutex.new
 $battle_timer = nil
+
+MINESWEEPER_DURATION_SECONDS = 30 * 60
+MinesweeperGame = Struct.new(:board, :player_id, :expires_at, :mutex)
+$minesweeper_games = {}
+$minesweeper_games_mutex = Mutex.new
 
 def main
 
@@ -72,6 +79,10 @@ def main
 
   $bot.reaction_remove do |event|
     handle_battle_reaction(event, removed: true)
+  end
+
+  $bot.button(custom_id: Minesweeper::BUTTON_ID) do |event|
+    handle_minesweeper_button(event)
   end
 
   $bot.message do |event|
@@ -110,6 +121,8 @@ def handle_command_message(event)
 
   handler = if is_help_command?(event.content)
               :handle_help_command
+            elsif command_content(event.content).casecmp?('minesweeper')
+              :handle_minesweeper_command
             elsif is_battle_command?(event.content)
               :handle_battle_command
             elsif is_today_command?(event.content)
@@ -134,6 +147,48 @@ def handle_command_message(event)
 rescue StandardError => error
   Discordrb::LOGGER.error("[pinbot-mentions] failed #{context.to_json} error=#{error.class}")
   raise
+end
+
+def handle_minesweeper_command(event)
+  board = Minesweeper.new
+  message = event.send_message(board.content, false, nil, nil, nil, nil, board.components)
+  now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+  $minesweeper_games_mutex.synchronize do
+    $minesweeper_games.delete_if { |_id, game| game.expires_at <= now }
+    $minesweeper_games[message.id] = MinesweeperGame.new(
+      board, event.message.author.id, now + MINESWEEPER_DURATION_SECONDS, Mutex.new
+    )
+  end
+end
+
+def handle_minesweeper_button(event)
+  message_id = event.message.id
+  game = $minesweeper_games_mutex.synchronize { $minesweeper_games[message_id] }
+  if !game || game.expires_at <= Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    return event.respond(content: 'This game has ended. Mention me with `minesweeper` to start a new game.',
+                         ephemeral: true)
+  end
+
+  if game.player_id != event.user.id
+    return event.respond(content: 'Only the player who started this game can reveal squares.', ephemeral: true)
+  end
+
+  unless game.mutex.try_lock
+    return event.respond(content: 'A move is in progress. Try again in a moment.', ephemeral: true)
+  end
+
+  begin
+    cell = Minesweeper::BUTTON_ID.match(event.custom_id)[1].to_i
+    board = game.board.reveal(cell)
+    return event.respond(content: 'That square can no longer be revealed.', ephemeral: true) unless board
+
+    event.update_message(content: board.content, components: board.components)
+    game.board = board
+    $minesweeper_games_mutex.synchronize { $minesweeper_games.delete(message_id) } if board.finished?
+  ensure
+    game.mutex.unlock
+  end
 end
 
 def handle_battle_command(event)
