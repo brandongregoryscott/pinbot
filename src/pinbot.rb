@@ -56,7 +56,7 @@ $battle_timer_mutex = Mutex.new
 $battle_timer = nil
 
 MINESWEEPER_DURATION_SECONDS = 30 * 60
-MinesweeperGame = Struct.new(:board, :player_id, :expires_at, :mutex)
+MinesweeperGame = Struct.new(:board, :expires_at, :mutex)
 $minesweeper_games = {}
 $minesweeper_games_mutex = Mutex.new
 
@@ -157,7 +157,7 @@ def handle_minesweeper_command(event)
   $minesweeper_games_mutex.synchronize do
     $minesweeper_games.delete_if { |_id, game| game.expires_at <= now }
     $minesweeper_games[message.id] = MinesweeperGame.new(
-      board, event.message.author.id, now + MINESWEEPER_DURATION_SECONDS, Mutex.new
+      board, now + MINESWEEPER_DURATION_SECONDS, Mutex.new
     )
   end
 end
@@ -168,10 +168,6 @@ def handle_minesweeper_button(event)
   if !game || game.expires_at <= Process.clock_gettime(Process::CLOCK_MONOTONIC)
     return event.respond(content: 'This game has ended. Mention me with `minesweeper` to start a new game.',
                          ephemeral: true)
-  end
-
-  if game.player_id != event.user.id
-    return event.respond(content: 'Only the player who started this game can reveal squares.', ephemeral: true)
   end
 
   unless game.mutex.try_lock
