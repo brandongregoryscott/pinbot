@@ -39,7 +39,7 @@ class Pinsweeper
           pin = finished? && @pins.include?(cell)
           revealed = @revealed.include?(cell)
           label = revealed ? nearby_pins(cell).to_s : '■'
-          row.button(style: pin ? :danger : :secondary, label: pin ? '📌' : label,
+          row.button(style: :secondary, label: pin ? '📌' : label,
                      custom_id: "pinsweeper:#{cell}", disabled: finished? || revealed)
         end
       end
