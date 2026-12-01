@@ -34,25 +34,29 @@ class GameUpdatesTest < Minitest::Test
   end
 
   def setup
+    @original_archive = $pin_archive
+    $pin_archive = PinArchive.new
     @message = Message.new(456, [])
     @posts = []
     $bot = Bot.new(@posts)
   end
 
   def teardown
+    $pin_archive = @original_archive
     $pinsweeper_games.clear
     $pin_detective_rounds.clear
     $bot = nil
   end
 
   def test_detective_command_offers_only_distinct_years_with_archived_pins
-    channel = Struct.new(:id, :name, :pins).new(CHANNEL_ID, '069', [])
+    channel = Struct.new(:id, :name, :server).new(CHANNEL_ID, '069')
     author = Struct.new(:display_name, :avatar_url).new('Pin author', nil)
-    pin = Struct.new(:channel, :content, :attachments, :timestamp, :link, :author)
-    [2016, 2018, 2018, 2024].each do |year|
-      channel.pins << pin.new(channel, 'A pin', [], Time.utc(year, 6, 1), PIN_LINK, author)
+    pin = Struct.new(:id, :channel, :content, :attachments, :timestamp, :link, :author)
+    messages = [2016, 2018, 2018, 2024].map.with_index do |year, id|
+      pin.new(id, channel, 'A pin', [], Time.utc(year, 6, 1), PIN_LINK, author)
     end
-    channel.pins << pin.new(channel, '', [], Time.utc(2015, 6, 1), PIN_LINK, author)
+    messages << pin.new(messages.size, channel, '', [], Time.utc(2015, 6, 1), PIN_LINK, author)
+    channel.define_singleton_method(:pins) { |limit:| messages }
     command = run_detective_command(channel)
 
     choices = buttons(command.posts.first.last).map { |button| button.fetch(:label) }
@@ -60,13 +64,13 @@ class GameUpdatesTest < Minitest::Test
   end
 
   def test_detective_command_uses_original_years_for_imported_pins
-    channel = Struct.new(:id, :name).new(CHANNEL_ID, '001')
+    channel = Struct.new(:id, :name, :server).new(CHANNEL_ID, '001')
     author = Struct.new(:display_name, :avatar_url).new('Pin author', nil)
     pin = Struct.new(:id, :channel, :content, :attachments, :timestamp, :link, :author)
     messages = ['`----------2015-01-01----------`', '`----------2016-01-01----------`', '`12:34` A pin'].map.with_index do |content, id|
       pin.new(id, channel, content, [], Time.utc(2020, 6, 1), PIN_LINK, author)
     end
-    channel.define_singleton_method(:history) { |_amount| messages.reverse }
+    channel.define_singleton_method(:history) { |_amount, _before| messages.reverse }
 
     command = run_detective_command(channel)
 
@@ -258,6 +262,7 @@ class GameUpdatesTest < Minitest::Test
 
   def run_detective_command(channel)
     server = Struct.new(:text_channels).new([channel])
+    channel.server = server
     command = Command.new(channel, @message, [])
     command.define_singleton_method(:server) { server }
     Thread.stub(:new, -> {}) { handle_pin_detective_command(command) }
