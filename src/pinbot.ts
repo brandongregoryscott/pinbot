@@ -1,7 +1,7 @@
 import type { ButtonInteraction, Message, PartialMessage } from "discord.js";
 import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
-import { PinArchive, readPins } from "./pin-archive.js";
 import { PinBattles } from "./pin-battles.js";
+import { PinCache, readPins } from "./pin-cache.js";
 import { DETECTIVE_BUTTON, PinDetective } from "./pin-detective.js";
 import { pinEmbed, PinSearch } from "./pins.js";
 import { PINSWEEPER_BUTTON, Pinsweeper } from "./pinsweeper.js";
@@ -30,17 +30,17 @@ const DEBUG_MENTIONS = process.env.PINBOT_DEBUG_MENTIONS === "true";
 type Handler = (message: Message<true>) => Promise<void>;
 
 class Pinbot {
-    readonly #archive = new PinArchive();
+    readonly #pinCache = new PinCache();
 
     readonly #battles = new PinBattles((message) =>
-        this.#archive.timestamp(message)
+        this.#pinCache.timestamp(message)
     );
 
     readonly #detective = new PinDetective();
 
     readonly #pinsweeper = new Pinsweeper();
 
-    readonly #search = new PinSearch(this.#archive);
+    readonly #search = new PinSearch(this.#pinCache);
 
     constructor(client: Client) {
         client.once(Events.ClientReady, (ready) => {
@@ -48,15 +48,15 @@ class Pinbot {
                 `[pinbot-mentions] ready bot_id=${ready.user.id} typed_alias=@Pinbot diagnostics=${DEBUG_MENTIONS}`
             );
             void this.#warm(ready).catch((error: unknown) =>
-                reportError("Pin archive warmup failed", error)
+                reportError("Pin cache warmup failed", error)
             );
         });
 
         client.on(Events.GuildCreate, (guild) => {
-            void this.#archive
+            void this.#pinCache
                 .warm(guild)
                 .catch((error: unknown) =>
-                    reportError("Pin archive warmup failed", error)
+                    reportError("Pin cache warmup failed", error)
                 );
         });
 
@@ -222,7 +222,7 @@ class Pinbot {
         ) {
             await message.channel.send({
                 embeds: [
-                    pinEmbed(message, await this.#archive.timestamp(message)),
+                    pinEmbed(message, await this.#pinCache.timestamp(message)),
                 ],
             });
         }
@@ -343,7 +343,7 @@ class Pinbot {
 
     async #warm(client: Client<true>): Promise<void> {
         for (const guild of client.guilds.cache.values()) {
-            await this.#archive.warm(guild);
+            await this.#pinCache.warm(guild);
         }
     }
 }

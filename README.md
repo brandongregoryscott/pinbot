@@ -19,7 +19,7 @@ Mention the bot or type `@Pinbot` followed by one of the following commands. The
 
 ## Pin Archive
 
-Pinbot loads older numbered channels into memory in the background on startup. The highest-numbered channel loads when a command needs it and refreshes on the first request after four hours. The archive is rebuilt on each restart.
+Pinbot loads older numbered channels into memory in the background on startup. The highest-numbered channel loads when a command needs it and refreshes on the first request after four hours. The cache is rebuilt on each restart.
 
 ## Pin Battles
 

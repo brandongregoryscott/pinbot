@@ -136,7 +136,7 @@ async function importedHistory(channel: TextChannel): Promise<Message[]> {
     return messages.sort((left, right) => compareIds(left.id, right.id));
 }
 
-class PinArchive {
+class PinCache {
     readonly #entries = new Map<string, CacheEntry>();
 
     channels(guild: Guild): TextChannel[] {
@@ -227,7 +227,7 @@ class PinArchive {
                     await this.fetch(channel);
                 } catch (error) {
                     reportError(
-                        `Could not warm pin archive channel ${channel.id}`,
+                        `Could not warm pin cache for channel ${channel.id}`,
                         error
                     );
                 }
@@ -283,5 +283,5 @@ class PinArchive {
     }
 }
 
-export { findImage, PinArchive, readPins };
+export { findImage, PinCache, readPins };
 export type { ArchivedPin };

@@ -1,7 +1,7 @@
 import type { APIEmbed, Guild, Message, TextChannel } from "discord.js";
 import { PermissionFlagsBits } from "discord.js";
-import type { ArchivedPin, PinArchive } from "./pin-archive.js";
-import { findImage } from "./pin-archive.js";
+import type { ArchivedPin, PinCache } from "./pin-cache.js";
+import { findImage } from "./pin-cache.js";
 import { sample, shuffle } from "./utils.js";
 
 const MAX_IMAGE_CHANNEL_ATTEMPTS = 10;
@@ -76,7 +76,7 @@ function detectiveArchiveChannel(channel: TextChannel): boolean {
 }
 
 class PinSearch {
-    constructor(private readonly archive: PinArchive) {}
+    constructor(private readonly pinCache: PinCache) {}
 
     async battle(
         guild: Guild
@@ -103,7 +103,7 @@ class PinSearch {
     }
 
     async detective(guild: Guild, channelId: string, choiceCount: number) {
-        const channels = this.archive
+        const channels = this.pinCache
             .channels(guild)
             .filter(
                 (channel) =>
@@ -116,7 +116,7 @@ class PinSearch {
             0,
             MAX_IMAGE_CHANNEL_ATTEMPTS
         )) {
-            const { pins } = await this.archive.fetch(channel);
+            const { pins } = await this.pinCache.fetch(channel);
             const candidates = pins.filter(
                 ({ message }) =>
                     message.content !== "" || findImage(message) !== undefined
@@ -140,12 +140,12 @@ class PinSearch {
         guild: Guild,
         imageOnly = false
     ): Promise<ArchivedPin | undefined> {
-        const channels = shuffle(this.archive.channels(guild));
+        const channels = shuffle(this.pinCache.channels(guild));
 
         for (const channel of imageOnly
             ? channels.slice(0, MAX_IMAGE_CHANNEL_ATTEMPTS)
             : channels) {
-            const list = await this.archive.fetch(channel);
+            const list = await this.pinCache.fetch(channel);
             const pin = sample(imageOnly ? list.imagePins : list.pins);
 
             if (pin !== undefined) {
@@ -157,7 +157,7 @@ class PinSearch {
     }
 
     async today(guild: Guild, today = new Date()) {
-        const channels = this.archive.channels(guild);
+        const channels = this.pinCache.channels(guild);
         const year = today.getFullYear();
         const historical: ArchivedPin[] = [];
 
@@ -171,7 +171,7 @@ class PinSearch {
                 offset + ARCHIVE_SEARCH_CONCURRENCY
             );
             const lists = await Promise.all(
-                batch.map((channel) => this.archive.fetch(channel))
+                batch.map((channel) => this.pinCache.fetch(channel))
             );
 
             for (const { pins } of lists) {
