@@ -19,7 +19,7 @@ Mention the bot or type `@Pinbot` followed by one of the following commands. The
 
 ## Pin Archive
 
-Pinbot loads older numbered channels into memory in the background on startup. The highest-numbered channel loads when a command needs it and refreshes on the first request after four hours. The archive is rebuilt on each restart.
+Pinbot loads older numbered channels into memory in the background on startup. The highest-numbered channel loads when a command needs it and refreshes on the first request after four hours. The cache is rebuilt on each restart.
 
 ## Pin Battles
 
@@ -37,15 +37,18 @@ Start a shared board with `@Pinbot pinsweeper`. The board shows who took the las
 
 ## Development
 
-### Requirements
+Use Node.js 26.x and a [Discord application](https://discord.com/developers/applications) with the **Message Content Intent** enabled on its Bot page.
 
-- [Ruby](https://www.ruby-lang.org/) installed
-- [Discord application](https://discord.com/developers/applications) with [Privileged Gateway Intents]() enabled
-    - These can be enabled on the Bot page, i.e. https://discord.com/developers/applications/:applicationId/bot. This is the same page that the Bot token can be generated or reset.
+Copy `.env.sample` to `.env` and set `BOT_TOKEN`, then run:
 
 ```sh
-bundle install
-BOT_TOKEN=FOO.123_bar ruby src/pinbot.rb
+npm ci
+npm run build
+npm start
 ```
+
+For Docker, use the same `.env` file and run `docker compose up --build`.
+
+Run `npm run typecheck`, `npm run lint`, and `npm run format` to check a change. Run `npm run format:fix` to apply Prettier. The ESLint and Prettier configs are copied from the shared `eslint-config` repository so the project also works from a standalone checkout.
 
 Set `PINBOT_DEBUG_MENTIONS=true` and restart to log all received messages and up to 500 characters of content. Disable after debugging.

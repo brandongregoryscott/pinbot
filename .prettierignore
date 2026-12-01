@@ -1,0 +1,4 @@
+.claude/
+.prettierrc
+dist/
+package-lock.json
