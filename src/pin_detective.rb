@@ -3,17 +3,20 @@
 class PinDetective
   BUTTON_ID = /\Apin-detective:(\d{4})\z/
   TITLE = '📌 🕵️ **Pin Detective**'
+  CHOICE_COUNT = 4
 
   attr_reader :message, :clue, :deadline, :mutex
 
-  def initialize(year:, link:, duration:, guess_limit:, current_year: Date.today.year)
+  def initialize(year:, available_years:, link:, duration:, guess_limit:, current_year: Date.today.year)
     @year = year
     @link = link
     @duration = duration
     @guess_limit = guess_limit
     first_year = [year - 3, current_year - 6].min
-    nearby_years = (first_year..[year + 3, current_year].min).to_a
-    @choices = ([year] + (nearby_years - [year]).sample(3)).shuffle
+    nearby_range = first_year..[year + 3, current_year].min
+    nearby_years, other_years = (available_years - [year]).partition { |candidate| nearby_range.cover?(candidate) }
+    distractors = nearby_years.sample(CHOICE_COUNT - 1)
+    @choices = ([year] + distractors + other_years.sample(CHOICE_COUNT - 1 - distractors.size)).shuffle
     @guesses = {}
     @mutex = Mutex.new
   end
