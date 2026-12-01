@@ -37,7 +37,7 @@ Start a shared board with `@Pinbot pinsweeper`. The board shows who took the las
 
 ## Development
 
-Use Node.js 24.15 or newer on the 24.x release line and a [Discord application](https://discord.com/developers/applications) with the **Message Content Intent** enabled on its Bot page.
+Use Node.js 26.x and a [Discord application](https://discord.com/developers/applications) with the **Message Content Intent** enabled on its Bot page.
 
 Copy `.env.sample` to `.env` and set `BOT_TOKEN`, then run:
 
