@@ -6,25 +6,15 @@ require 'discordrb'
 require 'json'
 require 'time'
 require_relative 'battle_store'
+require_relative 'pin_archive'
 require_relative 'pinsweeper'
 require_relative 'pin_detective'
-
-# The final channel number that was imported from Slack
-FINAL_SLACK_CHANNEL_NUMBER = 68
-
-# The maximum number of channel messages that can be retrieved in a single request
-MAX_CHANNEL_HISTORY_AMOUNT = 100
-
-# Each day's worth of pins in imported channels were separated by a timestamp in a code block, e.g. `----------2016-10-13----------`
-TIMESTAMP_MESSAGE_PREFIX = '`----------'
-TIMESTAMP_MESSAGE_POSTFIX = '----------`'
 
 # The number of channels to try before giving up on finding an image pin
 MAX_IMAGE_CHANNEL_ATTEMPTS = 10
 
 # Keep archive searches responsive without overwhelming Discord's API
 ARCHIVE_SEARCH_CONCURRENCY = 5
-ARCHIVE_CACHE_TTL_SECONDS = 300
 
 BATTLE_DURATION_SECONDS = 5 * 60
 BATTLE_VOTER_COUNT = 3
@@ -49,8 +39,7 @@ HELP
 PINBOT_MENTION = /(?<![\w@])@pinbot(?![\w-])/i
 DEBUG_MENTIONS = ENV['PINBOT_DEBUG_MENTIONS'] == 'true'
 
-$archive_cache = {}
-$archive_cache_mutex = Mutex.new
+$pin_archive = PinArchive.new
 $battle_store = BattleStore.new
 
 PINSWEEPER_DURATION_SECONDS = 30 * 60
@@ -70,6 +59,7 @@ def main
 
   $bot.ready do |_event|
     Discordrb::LOGGER.info("[pinbot-mentions] ready bot_id=#{$bot.profile.id} typed_alias=@Pinbot diagnostics=#{DEBUG_MENTIONS}")
+    $bot.servers.each_value { |server| $pin_archive.warm(server) }
   end
 
   $bot.reaction_add do |event|
@@ -317,9 +307,8 @@ def finish_pin_detective_round(channel_id, round)
 end
 
 def detective_pin_and_years(event)
-  channels = event.server.text_channels.select do |channel|
-    /[0-9]+/.match?(channel.name) &&
-      (channel.id == event.channel.id || detective_archive_channel?(channel, event.server.everyone_role))
+  channels = $pin_archive.channels(event.server).select do |channel|
+    channel.id == event.channel.id || detective_archive_channel?(channel, event.server.everyone_role)
   end
 
   answer = nil
@@ -335,12 +324,12 @@ def detective_pin_and_years(event)
 end
 
 def detective_pins_for_channel(channel)
-  imported = is_imported_channel?(channel)
-  pins = imported ? channel.history(MAX_CHANNEL_HISTORY_AMOUNT) : channel.pins
-  pins = pins.reject { |pin| pin.content.empty? && pin.attachments.none?(&:image?) }
-  return timestamp_imported_pins(pins) if imported
+  list = $pin_archive.fetch(channel)
+  list.pins.filter_map do |pin|
+    next if pin.content.empty? && pin.attachments.none?(&:image?)
 
-  pins.reject { |pin| pin.content.include?(TIMESTAMP_MESSAGE_PREFIX) }.map { |pin| [pin, pin_timestamp(pin)] }
+    [pin, list.timestamps.fetch(pin.id)]
+  end
 end
 
 def detective_archive_channel?(channel, everyone_role)
@@ -515,6 +504,8 @@ end
 
 def handle_random_command(event)
   pin = random_pin(event)
+  return event.send_message('No pins found.') unless pin
+
   forward_message(event, pin)
 end
 
@@ -590,17 +581,6 @@ def battle_command_action(content)
   command_content(content).downcase.delete_prefix('battle').strip
 end
 
-def is_imported_channel?(channel)
-  channel_number = Integer(channel.name.match(/[0-9]{3}/).to_s.gsub('0', ''))
-  channel_number < FINAL_SLACK_CHANNEL_NUMBER
-rescue ArgumentError
-  false
-end
-
-def is_imported_pin?(message)
-  is_imported_channel?(message.channel)
-end
-
 def forward_message(event, message, title = nil)
   content = ''
   tts = nil
@@ -615,13 +595,9 @@ end
 def pin_embed(message, title = nil, include_source: true)
   author = message.author
   message_content = message.content.gsub(/`[0-9]{2}:[0-9]{2}` /, '')
-  attachment = include_source ? message.attachments.first : message.attachments.find(&:image?)
-  image = attachment.nil? ? nil : {
-    'proxy_url' => attachment.proxy_url,
-    'url' => attachment.url,
-    'width' => attachment.width,
-    'height' => attachment.height,
-  }
+  attachment = message.attachments.find(&:image?)
+  # Discord signs CDN URLs on embed delivery. A cached URL may have an expired signature.
+  image = { 'url' => attachment.url.split('?', 2).first } if attachment
   embed = {
     'timestamp' => nil,
     'description' => message_content,
@@ -632,7 +608,7 @@ def pin_embed(message, title = nil, include_source: true)
     'image' => image
   }
   if include_source
-    timestamp = pin_timestamp(message)
+    timestamp = $pin_archive.timestamp(message)
     channel_link = "[##{message.channel.name} • #{timestamp.strftime('%-m/%-d/%Y %l:%M %p')}](#{message.link})"
     embed['url'] = message.link
     embed['fields'] = [{ 'name' => '', 'value' => channel_link }]
@@ -641,34 +617,20 @@ def pin_embed(message, title = nil, include_source: true)
   embed
 end
 
-def random_channel(event)
-  channels = event.server.text_channels
-  channel = channels.sample
-  until /[0-9]+/.match?(channel.name)
-    channel = channels.sample
-  end
-
-  channel
-end
-
 def random_pin(event)
-  channel = random_channel(event)
-  pins = is_imported_channel?(channel) ? channel.history(100) : channel.pins
-  pin = pins.sample
-
-  # Don't return one of the date separator messages from an imported channel
-  while pin.content.include?(TIMESTAMP_MESSAGE_PREFIX)
-    pin = pins.sample
+  $pin_archive.channels(event.server).shuffle.each do |channel|
+    pin = $pin_archive.fetch(channel).pins.sample
+    return pin if pin
   end
 
-  pin
+  nil
 end
 
 def random_battle_pins(event)
   pins = []
   50.times do
     pin = random_pin(event)
-    next if pin.nil? || pin.content.include?(TIMESTAMP_MESSAGE_PREFIX)
+    return nil unless pin
     next if pins.any? { |candidate| candidate.id == pin.id }
 
     pins << pin
@@ -679,16 +641,9 @@ def random_battle_pins(event)
 end
 
 def random_image_pin(event)
-  MAX_IMAGE_CHANNEL_ATTEMPTS.times do
-    channel = random_channel(event)
-    pins = is_imported_channel?(channel) ? channel.history(100) : channel.pins
-
-    # Don't return one of the date separator messages from an imported channel
-    image_pins = pins.select { |pin| pin.attachments.any?(&:image?) && !pin.content.include?(TIMESTAMP_MESSAGE_PREFIX) }
-
-    next if image_pins.empty?
-
-    return image_pins.sample
+  $pin_archive.channels(event.server).sample(MAX_IMAGE_CHANNEL_ATTEMPTS).each do |channel|
+    pin = $pin_archive.fetch(channel).image_pins.sample
+    return pin if pin
   end
 
   nil
@@ -714,67 +669,15 @@ def on_this_day_pin(event)
 end
 
 def historical_pin_candidates(event, today)
-  $archive_cache_mutex.synchronize do
-    cached = $archive_cache[event.server.id]
-    return cached[:pins] if cached && Time.now - cached[:created_at] < ARCHIVE_CACHE_TTL_SECONDS
-
-    channels = event.server.text_channels.select { |channel| /[0-9]+/.match?(channel.name) }
-    historical_pins = channels.each_slice(ARCHIVE_SEARCH_CONCURRENCY).flat_map do |channel_batch|
-      channel_batch.map { |channel| Thread.new { historical_pins_for_channel(channel, today) } }.flat_map(&:value)
+  $pin_archive.channels(event.server).each_slice(ARCHIVE_SEARCH_CONCURRENCY).flat_map do |channel_batch|
+    lists = channel_batch.map { |channel| Thread.new { $pin_archive.fetch(channel) } }.map(&:value)
+    lists.flat_map do |list|
+      list.pins.filter_map do |pin|
+        timestamp = list.timestamps.fetch(pin.id)
+        [pin, timestamp] unless timestamp.year == today.year
+      end
     end
-
-    $archive_cache[event.server.id] = { created_at: Time.now, pins: historical_pins }
-    historical_pins
   end
-end
-
-def historical_pins_for_channel(channel, today)
-  imported_channel = is_imported_channel?(channel)
-  pins = imported_channel ? channel.history(MAX_CHANNEL_HISTORY_AMOUNT) : channel.pins
-  timestamped_pins = imported_channel ? timestamp_imported_pins(pins) : pins.map { |pin| [pin, pin_timestamp(pin)] }
-  timestamped_pins.reject do |pin, timestamp|
-    pin.content.include?(TIMESTAMP_MESSAGE_PREFIX) || timestamp.year == today.year
-  end
-end
-
-def timestamp_imported_pins(pins)
-  timestamp_messages = pins.select { |message| message.content.include?(TIMESTAMP_MESSAGE_PREFIX) }
-  leading_date = nil
-
-  pins.reject { |pin| pin.content.include?(TIMESTAMP_MESSAGE_PREFIX) }.map do |pin|
-    timestamp_message = timestamp_messages.select { |message| message.id < pin.id }.max_by(&:id)
-    if timestamp_message.nil?
-      leading_date ||= get_imported_pin_timestamp(pin).strftime('%Y-%m-%d')
-      timestamp = imported_pin_timestamp(pin, leading_date)
-    else
-      date = timestamp_message.content.gsub(TIMESTAMP_MESSAGE_PREFIX, '').gsub(TIMESTAMP_MESSAGE_POSTFIX, '')
-      timestamp = imported_pin_timestamp(pin, date)
-    end
-
-    [pin, timestamp]
-  end
-end
-
-def imported_pin_timestamp(pin, date)
-  timestamp = pin.content.match(/[0-9]{2}:[0-9]{2}/).to_s
-  DateTime.parse("#{date}T#{timestamp}")
-end
-
-def pin_timestamp(pin)
-  return get_imported_pin_timestamp(pin) if is_imported_pin?(pin)
-
-  DateTime.parse(pin.timestamp.to_s).new_offset('-05:00')
-end
-
-def get_imported_pin_timestamp(pin)
-  messages_before = pin.channel.history(MAX_CHANNEL_HISTORY_AMOUNT, pin.id)
-
-  timestamp_message = messages_before.select { |message| message.content.include?(TIMESTAMP_MESSAGE_PREFIX) }.max_by(&:id)
-
-  return pin.timestamp if timestamp_message.nil?
-
-  date = timestamp_message.content.gsub(TIMESTAMP_MESSAGE_PREFIX, '').gsub(TIMESTAMP_MESSAGE_POSTFIX, '')
-  imported_pin_timestamp(pin, date)
 end
 
 main if $PROGRAM_NAME == __FILE__
