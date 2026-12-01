@@ -53,6 +53,10 @@ function discordTimestamp(message: Message): Date {
     return new Date(message.createdTimestamp - 5 * 60 * 60 * 1000);
 }
 
+function isTimestampMarker(message: Message): boolean {
+    return message.content.includes(MARKER_PREFIX);
+}
+
 function markerDate(message: Message): string {
     let date = message.content;
 
@@ -209,7 +213,7 @@ class PinCache {
             limit: HISTORY_PAGE_SIZE,
         });
         const [marker] = [...page.values()]
-            .filter((candidate) => candidate.content.includes(MARKER_PREFIX))
+            .filter(isTimestampMarker)
             .sort((left, right) => compareIds(right.id, left.id));
 
         return importedTimestamp(
@@ -261,7 +265,7 @@ class PinCache {
         let date: string | undefined;
 
         for (const message of messages) {
-            if (message.content.includes(MARKER_PREFIX)) {
+            if (isTimestampMarker(message)) {
                 date = markerDate(message);
                 continue;
             }

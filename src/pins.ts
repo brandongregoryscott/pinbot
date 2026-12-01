@@ -21,7 +21,14 @@ const TIME_FORMAT = new Intl.DateTimeFormat("en-US", {
     timeZone: "UTC",
 });
 
-function pinEmbed(message: Message, source?: Date, title?: string): APIEmbed {
+type PinEmbedOptions = {
+    message: Message;
+    sourceTimestamp?: Date;
+    title?: string;
+};
+
+function pinEmbed(options: PinEmbedOptions): APIEmbed {
+    const { message, sourceTimestamp, title } = options;
     const description = message.content.replaceAll(/`[0-9]{2}:[0-9]{2}` /g, "");
     const image = findImage(message);
     const embed: APIEmbed = {
@@ -41,16 +48,16 @@ function pinEmbed(message: Message, source?: Date, title?: string): APIEmbed {
         embed.image = { url: image.url.split("?")[0] ?? image.url };
     }
 
-    if (source !== undefined) {
+    if (sourceTimestamp !== undefined) {
         const channelName =
             "name" in message.channel ? message.channel.name : "unknown";
-        const time = TIME_FORMAT.format(source).replaceAll(/\s/g, " ");
+        const time = TIME_FORMAT.format(sourceTimestamp).replaceAll(/\s/g, " ");
 
         embed.url = message.url;
         embed.fields = [
             {
                 name: "\u200b",
-                value: `[#${channelName} • ${DATE_FORMAT.format(source)} ${time}](${message.url})`,
+                value: `[#${channelName} • ${DATE_FORMAT.format(sourceTimestamp)} ${time}](${message.url})`,
             },
         ];
     }

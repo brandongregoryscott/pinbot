@@ -1,6 +1,6 @@
 import type { ButtonInteraction, Message, PartialMessage } from "discord.js";
 import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
-import { PinBattles } from "./pin-battles.js";
+import { BattleAction, PinBattles } from "./pin-battles.js";
 import { PinCache, readPins } from "./pin-cache.js";
 import { DETECTIVE_BUTTON, PinDetective } from "./pin-detective.js";
 import { pinEmbed, PinSearch } from "./pins.js";
@@ -26,6 +26,13 @@ const PINBOT_MENTION = /(?<![\w@])@pinbot(?![\w-])/i;
 const COMMAND_SEPARATOR = new RegExp(`>|${PINBOT_MENTION.source}`, "i");
 
 const DEBUG_MENTIONS = process.env.PINBOT_DEBUG_MENTIONS === "true";
+
+const BATTLE_ACTIONS = new Map<string, BattleAction>([
+    ["b", BattleAction.Start],
+    ["battle", BattleAction.Start],
+    ["battle cancel", BattleAction.Cancel],
+    ["battle finish", BattleAction.Finish],
+]);
 
 type Handler = (message: Message<true>) => Promise<void>;
 
@@ -80,7 +87,7 @@ class Pinbot {
 
         client.on(Events.MessageReactionAdd, (reaction, user) => {
             void this.#battles
-                .reaction(reaction, user, false)
+                .reaction(reaction, user, "add")
                 .catch((error: unknown) =>
                     reportError("Battle reaction failed", error)
                 );
@@ -88,7 +95,7 @@ class Pinbot {
 
         client.on(Events.MessageReactionRemove, (reaction, user) => {
             void this.#battles
-                .reaction(reaction, user, true)
+                .reaction(reaction, user, "remove")
                 .catch((error: unknown) =>
                     reportError("Battle reaction removal failed", error)
                 );
@@ -222,7 +229,11 @@ class Pinbot {
         ) {
             await message.channel.send({
                 embeds: [
-                    pinEmbed(message, await this.#pinCache.timestamp(message)),
+                    pinEmbed({
+                        message,
+                        sourceTimestamp:
+                            await this.#pinCache.timestamp(message),
+                    }),
                 ],
             });
         }
@@ -251,15 +262,13 @@ class Pinbot {
             return ["pinsweeper", (message) => this.#pinsweeper.start(message)];
         }
 
-        if (["b", "battle", "battle finish", "battle cancel"].includes(lower)) {
+        const battleAction = BATTLE_ACTIONS.get(lower);
+
+        if (battleAction !== undefined) {
             return [
                 "battle",
                 (message) =>
-                    this.#battles.command(
-                        message,
-                        lower.slice("battle".length).trim(),
-                        this.#search
-                    ),
+                    this.#battles.command(message, battleAction, this.#search),
             ];
         }
 
@@ -311,7 +320,14 @@ class Pinbot {
             return;
         }
 
-        await channel.send({ embeds: [pinEmbed(pin.message, pin.timestamp)] });
+        await channel.send({
+            embeds: [
+                pinEmbed({
+                    message: pin.message,
+                    sourceTimestamp: pin.timestamp,
+                }),
+            ],
+        });
     }
 
     async #today({ channel, guild }: Message<true>): Promise<void> {
@@ -332,11 +348,11 @@ class Pinbot {
 
         await channel.send({
             embeds: [
-                pinEmbed(
-                    pin.message,
-                    pin.timestamp,
-                    `${heading} — ${yearsAgo} YEARS AGO`
-                ),
+                pinEmbed({
+                    message: pin.message,
+                    sourceTimestamp: pin.timestamp,
+                    title: `${heading} — ${yearsAgo} YEARS AGO`,
+                }),
             ],
         });
     }

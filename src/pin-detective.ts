@@ -1,4 +1,9 @@
-import type { APIEmbed, ButtonInteraction, Message } from "discord.js";
+import type {
+    APIEmbed,
+    ButtonInteraction,
+    Message,
+    MessageCreateOptions,
+} from "discord.js";
 import {
     ActionRowBuilder,
     ButtonBuilder,
@@ -94,6 +99,15 @@ function components(round: Round): ActionRowBuilder<ButtonBuilder>[] {
     ];
 }
 
+function roundMessageOptions(round: Round) {
+    return {
+        allowedMentions: { parse: [] },
+        components: components(round),
+        content: roundContent(round),
+        embeds: [round.clue],
+    } satisfies MessageCreateOptions;
+}
+
 class PinDetective {
     readonly #rounds = new Map<string, PostedRound>();
 
@@ -170,16 +184,13 @@ class PinDetective {
             const round: Round = {
                 answer: year,
                 choices: yearChoices(year, years),
-                clue: pinEmbed(answer.message),
+                clue: pinEmbed({ message: answer.message }),
                 guesses: new Map(),
                 source: answer.message.url,
             };
-            const message = await command.channel.send({
-                allowedMentions: { parse: [] },
-                components: components(round),
-                content: roundContent(round),
-                embeds: [round.clue],
-            });
+            const message = await command.channel.send(
+                roundMessageOptions(round)
+            );
             const duration = DURATION_MINUTES * 60 * 1000;
             const posted: PostedRound = {
                 ...round,
@@ -207,12 +218,7 @@ class PinDetective {
             await pending?.catch(() => undefined);
 
             if (this.#rounds.get(channelId) === round) {
-                await round.message.edit({
-                    allowedMentions: { parse: [] },
-                    components: components(round),
-                    content: roundContent(round),
-                    embeds: [round.clue],
-                });
+                await round.message.edit(roundMessageOptions(round));
             }
         })();
 

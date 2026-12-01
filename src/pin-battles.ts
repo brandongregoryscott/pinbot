@@ -6,6 +6,7 @@ import type {
     User,
 } from "discord.js";
 import type { PinSearch } from "./pins.js";
+import { BattleStore } from "./battle-store.js";
 import { pinEmbed } from "./pins.js";
 import { reportError, sample } from "./utils.js";
 
@@ -17,18 +18,23 @@ const EMOJI_A = "🅰️";
 
 const EMOJI_B = "🅱️";
 
+const BattleAction = {
+    Cancel: "cancel",
+    Finish: "finish",
+    Start: "start",
+} as const;
+
+type BattleAction = (typeof BattleAction)[keyof typeof BattleAction];
+
 type Battle = {
     command: Message<true>;
     messageId?: string;
     pins: readonly [Message, Message];
     timer?: NodeJS.Timeout;
-    votes: Map<string, string>;
 };
 
-type PinRecord = { losses: number; wins: number };
-
 class PinBattles {
-    readonly #records = new Map<string, PinRecord>();
+    readonly #store = new BattleStore();
 
     #active?: Battle;
 
@@ -38,15 +44,15 @@ class PinBattles {
 
     async command(
         message: Message<true>,
-        action: string,
+        action: BattleAction,
         search: PinSearch
     ): Promise<void> {
-        if (action === "finish" || action === "cancel") {
+        if (action === BattleAction.Finish || action === BattleAction.Cancel) {
             const battle = this.#active;
 
             if (battle === undefined) {
                 await message.channel.send("There is no battle underway.");
-            } else if (action === "cancel") {
+            } else if (action === BattleAction.Cancel) {
                 this.#close(battle);
                 await message.channel.send("The battle has been cancelled.");
             } else {
@@ -80,7 +86,6 @@ class PinBattles {
         const battle: Battle = {
             command: message,
             pins: [a.message, b.message],
-            votes: new Map(),
         };
 
         this.#active = battle;
@@ -95,8 +100,16 @@ class PinBattles {
             const posted = await message.channel.send({
                 content: `${banner} **PIN BATTLE** ${banner}\n\n\u200b`,
                 embeds: [
-                    pinEmbed(a.message, a.timestamp, EMOJI_A),
-                    pinEmbed(b.message, b.timestamp, EMOJI_B),
+                    pinEmbed({
+                        message: a.message,
+                        sourceTimestamp: a.timestamp,
+                        title: EMOJI_A,
+                    }),
+                    pinEmbed({
+                        message: b.message,
+                        sourceTimestamp: b.timestamp,
+                        title: EMOJI_B,
+                    }),
                 ],
             });
 
@@ -124,7 +137,7 @@ class PinBattles {
     async reaction(
         reaction: MessageReaction | PartialMessageReaction,
         user: PartialUser | User,
-        removed: boolean
+        change: "add" | "remove"
     ): Promise<void> {
         const battle = this.#active;
         const { id, name } = reaction.emoji;
@@ -144,32 +157,23 @@ class PinBattles {
             return;
         }
 
-        const pinId = battle.pins[name === EMOJI_A ? 0 : 1].id;
+        const side = name === EMOJI_A ? "A" : "B";
 
-        if (removed) {
-            if (battle.votes.get(account.id) === pinId) {
-                battle.votes.delete(account.id);
-            }
+        if (change === "remove") {
+            this.#store.removeVote(account.id, side);
         } else {
-            battle.votes.set(account.id, pinId);
+            this.#store.recordVote(account.id, side);
         }
 
-        if (battle.votes.size >= BATTLE_VOTER_COUNT) {
+        if (this.#store.voterCount >= BATTLE_VOTER_COUNT) {
             await this.#resolve(battle);
         }
     }
 
     #close(battle: Battle): void {
         clearTimeout(battle.timer);
+        this.#store.clearVotes();
         this.#active = undefined;
-    }
-
-    #record(id: string): PinRecord {
-        const record = this.#records.get(id) ?? { losses: 0, wins: 0 };
-
-        this.#records.set(id, record);
-
-        return record;
     }
 
     async #resolve(battle: Battle): Promise<void> {
@@ -177,16 +181,18 @@ class PinBattles {
             return;
         }
 
+        const [a, b] = battle.pins;
+        const {
+            aVotes,
+            bVotes,
+            winner: winnerLabel,
+        } = this.#store.resolve([a.id, b.id]);
+
         this.#close(battle);
 
-        const [a, b] = battle.pins;
-        const aVotes = [...battle.votes.values()].filter(
-            (id) => id === a.id
-        ).length;
-        const bVotes = battle.votes.size - aVotes;
         const { channel } = battle.command;
 
-        if (aVotes === bVotes) {
+        if (winnerLabel === undefined) {
             const choice = sample(["A", "B"]);
 
             await channel.send(
@@ -196,13 +202,8 @@ class PinBattles {
             return;
         }
 
-        const [winner, loser] = aVotes > bVotes ? [a, b] : [b, a];
-
-        this.#record(winner.id).wins++;
-        this.#record(loser.id).losses++;
-
-        const winnerLabel = winner === a ? "A" : "B";
-        const loserLabel = winner === a ? "B" : "A";
+        const winner = winnerLabel === "A" ? a : b;
+        const loserLabel = winnerLabel === "A" ? "B" : "A";
         const embeds = [];
 
         try {
@@ -213,7 +214,10 @@ class PinBattles {
             });
 
             embeds.push(
-                pinEmbed(freshWinner, await this.archiveTimestamp(freshWinner))
+                pinEmbed({
+                    message: freshWinner,
+                    sourceTimestamp: await this.archiveTimestamp(freshWinner),
+                })
             );
         } catch (error) {
             reportError("Could not showcase winning pin", error);
@@ -226,4 +230,4 @@ class PinBattles {
     }
 }
 
-export { PinBattles };
+export { BattleAction, PinBattles };
