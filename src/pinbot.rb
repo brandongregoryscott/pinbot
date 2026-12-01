@@ -232,11 +232,11 @@ def handle_pin_detective_command(event)
     return event.send_message('A Pin Detective round is already underway in this channel.')
   end
 
-  pin = random_detective_pin(event)
+  (pin, timestamp), available_years = detective_pin_and_years(event)
   return event.send_message('I could not find an archived pin for this round.') unless pin
 
   round = PinDetective.new(
-    year: pin_timestamp(pin).year, link: pin.link,
+    year: timestamp.year, available_years: available_years, link: pin.link,
     duration: BATTLE_DURATION_SECONDS, guess_limit: BATTLE_VOTER_COUNT
   )
   reserved = $pin_detective_mutex.synchronize do
@@ -316,22 +316,31 @@ def finish_pin_detective_round(channel_id, round)
   end
 end
 
-def random_detective_pin(event)
+def detective_pin_and_years(event)
   channels = event.server.text_channels.select do |channel|
     /[0-9]+/.match?(channel.name) &&
       (channel.id == event.channel.id || detective_archive_channel?(channel, event.server.everyone_role))
   end
 
+  answer = nil
+  available_years = []
   channels.sample(MAX_IMAGE_CHANNEL_ATTEMPTS).each do |channel|
-    pins = is_imported_channel?(channel) ? channel.history(MAX_CHANNEL_HISTORY_AMOUNT) : channel.pins
-    pin = pins.reject do |message|
-      message.content.include?(TIMESTAMP_MESSAGE_PREFIX) ||
-        (message.content.empty? && message.attachments.none?(&:image?))
-    end.sample
-    return pin if pin
+    pins = detective_pins_for_channel(channel)
+    answer ||= pins.sample
+    available_years |= pins.map { |_pin, timestamp| timestamp.year }
+    break if available_years.size >= PinDetective::CHOICE_COUNT
   end
 
-  nil
+  [answer, available_years]
+end
+
+def detective_pins_for_channel(channel)
+  imported = is_imported_channel?(channel)
+  pins = imported ? channel.history(MAX_CHANNEL_HISTORY_AMOUNT) : channel.pins
+  pins = pins.reject { |pin| pin.content.empty? && pin.attachments.none?(&:image?) }
+  return timestamp_imported_pins(pins) if imported
+
+  pins.reject { |pin| pin.content.include?(TIMESTAMP_MESSAGE_PREFIX) }.map { |pin| [pin, pin_timestamp(pin)] }
 end
 
 def detective_archive_channel?(channel, everyone_role)

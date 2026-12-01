@@ -45,6 +45,36 @@ class GameUpdatesTest < Minitest::Test
     $bot = nil
   end
 
+  def test_detective_command_offers_only_distinct_years_with_archived_pins
+    channel = Struct.new(:id, :name, :pins).new(CHANNEL_ID, '069', [])
+    author = Struct.new(:display_name, :avatar_url).new('Pin author', nil)
+    pin = Struct.new(:channel, :content, :attachments, :timestamp, :link, :author)
+    [2016, 2018, 2018, 2024].each do |year|
+      channel.pins << pin.new(channel, 'A pin', [], Time.utc(year, 6, 1), PIN_LINK, author)
+    end
+    channel.pins << pin.new(channel, '', [], Time.utc(2015, 6, 1), PIN_LINK, author)
+    command = run_detective_command(channel)
+
+    choices = buttons(command.posts.first.last).map { |button| button.fetch(:label) }
+    assert_equal %w[2016 2018 2024], choices.sort
+  end
+
+  def test_detective_command_uses_original_years_for_imported_pins
+    channel = Struct.new(:id, :name).new(CHANNEL_ID, '001')
+    author = Struct.new(:display_name, :avatar_url).new('Pin author', nil)
+    pin = Struct.new(:id, :channel, :content, :attachments, :timestamp, :link, :author)
+    messages = ['`----------2015-01-01----------`', '`----------2016-01-01----------`', '`12:34` A pin'].map.with_index do |content, id|
+      pin.new(id, channel, content, [], Time.utc(2020, 6, 1), PIN_LINK, author)
+    end
+    channel.define_singleton_method(:history) { |_amount| messages.reverse }
+
+    command = run_detective_command(channel)
+
+    choices = buttons(command.posts.first.last).map { |button| button.fetch(:label) }
+    assert_equal ['2016'], choices
+    assert_equal 'A pin', command.posts.first[2].first.fetch('description')
+  end
+
   def test_detective_shows_who_guessed_and_reveals_years_only_in_the_result_reply
     round = start_detective
     assert_includes round.content, '📌 🕵️ **Pin Detective**'
@@ -226,8 +256,17 @@ class GameUpdatesTest < Minitest::Test
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
 
+  def run_detective_command(channel)
+    server = Struct.new(:text_channels).new([channel])
+    command = Command.new(channel, @message, [])
+    command.define_singleton_method(:server) { server }
+    Thread.stub(:new, -> {}) { handle_pin_detective_command(command) }
+    command
+  end
+
   def start_detective(now: monotonic_now)
-    round = PinDetective.new(year: 2018, link: PIN_LINK, duration: 300, guess_limit: 3)
+    round = PinDetective.new(year: 2018, available_years: [2016, 2018, 2020, 2022],
+                             link: PIN_LINK, duration: 300, guess_limit: 3)
     round.start(@message, clue: :clue, now: now)
     $pin_detective_rounds[CHANNEL_ID] = round
   end
