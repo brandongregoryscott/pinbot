@@ -1,17 +1,21 @@
-FROM ruby:3.3-slim
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    git \
-    libopus-dev \
-    pkg-config \
-  && rm -rf /var/lib/apt/lists/*
-
+FROM node:24-slim AS build
 WORKDIR /app
 
-COPY Gemfile Gemfile.lock ./
-RUN bundle install --jobs 4
+COPY package.json package-lock.json ./
+RUN npm ci
 
+COPY tsconfig.json ./
 COPY src/ src/
+RUN npm run build
 
-CMD ["ruby", "src/pinbot.rb"]
+FROM node:24-slim
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+COPY --from=build /app/dist/ dist/
+
+USER node
+CMD ["node", "dist/pinbot.js"]

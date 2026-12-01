@@ -1,0 +1,38 @@
+{
+    "name": "pinbot",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": "^24.15.0"
+    },
+    "scripts": {
+        "build": "tsc",
+        "format": "prettier --check .",
+        "format:fix": "prettier --write .",
+        "lint": "eslint . --max-warnings 0",
+        "start": "node --env-file-if-exists=.env dist/pinbot.js",
+        "typecheck": "tsc --noEmit"
+    },
+    "devDependencies": {
+        "@stylistic/eslint-plugin": "5.10.0",
+        "@types/node": "24.19.4",
+        "@typescript-eslint/eslint-plugin": "8.72.1",
+        "@typescript-eslint/parser": "8.72.1",
+        "@vitest/eslint-plugin": "1.6.28",
+        "eslint": "9.39.3",
+        "eslint-plugin-collation": "1.8.0",
+        "eslint-plugin-import": "2.32.0",
+        "eslint-plugin-package-json": "1.4.0",
+        "eslint-plugin-perfectionist": "5.6.0",
+        "eslint-plugin-react": "7.37.5",
+        "eslint-plugin-react-hooks": "7.0.1",
+        "jsonc-eslint-parser": "3.3.0",
+        "prettier": "3.8.1",
+        "typescript": "6.0.3",
+        "typescript-eslint": "8.72.1"
+    },
+    "dependencies": {
+        "discord.js": "14.28.1"
+    },
+    "description": "Discord bot for sharing archived pins and playing pin games"
+}
