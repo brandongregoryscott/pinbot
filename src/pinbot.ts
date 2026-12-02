@@ -5,13 +5,14 @@ import { PinCache, readPins } from "./pin-cache.js";
 import { DETECTIVE_BUTTON, PinDetective } from "./pin-detective.js";
 import { pinEmbed, PinSearch } from "./pins.js";
 import { PINSWEEPER_BUTTON, Pinsweeper } from "./pinsweeper.js";
-import { log, reportError } from "./utils.js";
+import { log, reportError, sample } from "./utils.js";
 
 const HELP_MESSAGE = [
     "Mention me with one of the following commands:",
     "• `r`, `random` — send a random pin",
     "• `ri`, `randomimage` — send a random image pin",
-    "• `search <phrase>`, `search(3) <phrase>` — find one or several matching pins",
+    "• `search <phrase>` — send a random matching pin",
+    "• `search(N) <phrase>` — send the Nth match, starting at 1",
     "• `pc`, `pincount`, `count` — count pins in this channel",
     "• `t`, `today` — send a pin from this date in history",
     "• `b`, `battle` — put two random pins head to head",
@@ -29,8 +30,6 @@ const COMMAND_SEPARATOR = new RegExp(`>|${PINBOT_MENTION.source}`, "i");
 const SEARCH_PREFIX = /search(?=\s|\(|$)/i;
 
 const SEARCH_COMMAND = /^search(?:\(([0-9]+)\))?\s+([\s\S]+)$/i;
-
-const MAX_SEARCH_RESULTS = 10;
 
 const DEBUG_MENTIONS = process.env.PINBOT_DEBUG_MENTIONS === "true";
 
@@ -358,12 +357,12 @@ class Pinbot {
         { channel, channelId, guild }: Message<true>,
         command: string
     ): Promise<void> {
-        const [, count, phrase] = SEARCH_COMMAND.exec(command) ?? [];
-        const limit = count === undefined ? 1 : Number(count);
+        const [, position, phrase] = SEARCH_COMMAND.exec(command) ?? [];
+        const rank = position === undefined ? undefined : Number(position);
 
-        if (phrase === undefined || limit < 1 || limit > MAX_SEARCH_RESULTS) {
+        if (phrase === undefined || rank === 0) {
             await channel.send(
-                `Use \`@Pinbot search <phrase>\` or \`@Pinbot search(N) <phrase>\` with N from 1 to ${MAX_SEARCH_RESULTS}.`
+                "Use `@Pinbot search <phrase>` for a random match or `@Pinbot search(N) <phrase>` for the Nth match, starting at 1."
             );
 
             return;
@@ -377,28 +376,28 @@ class Pinbot {
             return;
         }
 
-        const shown = Math.min(limit, matches.length);
-        let summary = `Found ${matches.length} matching pins.`;
+        const pin = rank === undefined ? sample(matches) : matches[rank - 1];
 
-        if (shown < matches.length) {
-            summary += ` Showing ${shown}.`;
+        if (pin === undefined) {
+            await channel.send(
+                `Result ${position} is out of range. Choose from 1 to ${matches.length}.`
+            );
 
-            if (shown < MAX_SEARCH_RESULTS) {
-                const more = Math.min(matches.length, MAX_SEARCH_RESULTS);
-
-                summary += `\nUse \`@Pinbot search(${more}) <phrase>\` to show more.`;
-            }
+            return;
         }
 
-        for (const [index, { message, timestamp }] of matches
-            .slice(0, shown)
-            .entries()) {
-            await channel.send({
-                content:
-                    index === 0 && matches.length > 1 ? summary : undefined,
-                embeds: [pinEmbed({ message, sourceTimestamp: timestamp })],
-            });
-        }
+        await channel.send({
+            content:
+                matches.length > 1
+                    ? `Found ${matches.length} matching pins. ${rank === undefined ? "Showing a random match." : `Showing result ${rank}.`}`
+                    : undefined,
+            embeds: [
+                pinEmbed({
+                    message: pin.message,
+                    sourceTimestamp: pin.timestamp,
+                }),
+            ],
+        });
     }
 
     async #today({ channel, guild }: Message<true>): Promise<void> {
