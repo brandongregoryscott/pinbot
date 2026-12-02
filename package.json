@@ -32,7 +32,8 @@
         "typescript-eslint": "8.72.1"
     },
     "dependencies": {
-        "discord.js": "14.28.1"
+        "discord.js": "14.28.1",
+        "fuse.js": "7.5.0"
     },
     "description": "Discord bot for sharing archived pins and playing pin games"
 }

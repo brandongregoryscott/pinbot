@@ -8,6 +8,7 @@ Mention the bot or type `@Pinbot` followed by one of the following commands. The
 
 - `r`, `random` — sends a random pin
 - `ri`, `randomimage` — sends a random image pin
+- `search <phrase>` — sends the best pin match and reports how many pins matched. Use `search(3) <phrase>` to show three matches, or specify any count from 1 to 10. Results are ranked by text similarity, with newer pins first when scores tie.
 - `pc`, `pincount`, `count` — replies with the pin count for the current channel
 - `t`, `today` — sends a pin from this date in history
 - `b`, `battle` — puts two random pins head to head

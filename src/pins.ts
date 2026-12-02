@@ -1,8 +1,9 @@
 import type { APIEmbed, Guild, Message, TextChannel } from "discord.js";
 import { PermissionFlagsBits } from "discord.js";
+import Fuse from "fuse.js";
 import type { ArchivedPin, PinCache } from "./pin-cache.js";
 import { findImage } from "./pin-cache.js";
-import { sample, shuffle } from "./utils.js";
+import { compareIds, sample, shuffle } from "./utils.js";
 
 const MAX_IMAGE_CHANNEL_ATTEMPTS = 10;
 
@@ -27,9 +28,20 @@ type PinEmbedOptions = {
     title?: string;
 };
 
+function pinText(content: string): string {
+    return content.replaceAll(/`[0-9]{2}:[0-9]{2}` /g, "");
+}
+
+function searchText(text: string): string {
+    return text
+        .normalize("NFKC")
+        .replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+        .trim();
+}
+
 function pinEmbed(options: PinEmbedOptions): APIEmbed {
     const { message, sourceTimestamp, title } = options;
-    const description = message.content.replaceAll(/`[0-9]{2}:[0-9]{2}` /g, "");
+    const description = pinText(message.content);
     const image = findImage(message);
     const embed: APIEmbed = {
         author: {
@@ -65,7 +77,7 @@ function pinEmbed(options: PinEmbedOptions): APIEmbed {
     return embed;
 }
 
-function detectiveArchiveChannel(channel: TextChannel): boolean {
+function publicArchiveChannel(channel: TextChannel): boolean {
     const { everyone } = channel.guild.roles;
     const required =
         PermissionFlagsBits.ViewChannel |
@@ -114,7 +126,7 @@ class PinSearch {
             .channels(guild)
             .filter(
                 (channel) =>
-                    channel.id === channelId || detectiveArchiveChannel(channel)
+                    channel.id === channelId || publicArchiveChannel(channel)
             );
         let answer: ArchivedPin | undefined;
         const years = new Set<number>();
@@ -143,6 +155,51 @@ class PinSearch {
         return { answer, years: [...years] };
     }
 
+    async phrase(guild: Guild, channelId: string, query: string) {
+        const phrase = searchText(query);
+        const pins: ArchivedPin[] = [];
+
+        if (phrase === "") {
+            return [];
+        }
+
+        const channels = this.pinCache
+            .channels(guild)
+            .filter(
+                (channel) =>
+                    channel.id === channelId || publicArchiveChannel(channel)
+            );
+
+        for await (const archive of this.#archivePins(channels)) {
+            pins.push(...archive);
+        }
+
+        // Fuse breaks relevance ties by input order.
+        pins.sort((left, right) => {
+            const newerFirst =
+                right.timestamp.getTime() - left.timestamp.getTime();
+
+            return newerFirst === 0
+                ? compareIds(right.message.id, left.message.id)
+                : newerFirst;
+        });
+
+        const fuse = new Fuse(pins, {
+            ignoreFieldNorm: true,
+            ignoreLocation: true,
+            keys: [
+                {
+                    getFn: ({ message }) =>
+                        searchText(pinText(message.content)),
+                    name: "message.content",
+                },
+            ],
+            threshold: 0.4,
+        });
+
+        return fuse.search(phrase).map(({ item }) => item);
+    }
+
     async random(
         guild: Guild,
         imageOnly = false
@@ -168,24 +225,10 @@ class PinSearch {
         const year = today.getFullYear();
         const historical: ArchivedPin[] = [];
 
-        for (
-            let offset = 0;
-            offset < channels.length;
-            offset += ARCHIVE_SEARCH_CONCURRENCY
-        ) {
-            const batch = channels.slice(
-                offset,
-                offset + ARCHIVE_SEARCH_CONCURRENCY
-            );
-            const lists = await Promise.all(
-                batch.map((channel) => this.pinCache.fetch(channel))
-            );
-
-            for (const { pins } of lists) {
-                for (const pin of pins) {
-                    if (pin.timestamp.getUTCFullYear() !== year) {
-                        historical.push(pin);
-                    }
+        for await (const pins of this.#archivePins(channels)) {
+            for (const pin of pins) {
+                if (pin.timestamp.getUTCFullYear() !== year) {
+                    historical.push(pin);
                 }
             }
         }
@@ -210,6 +253,26 @@ class PinSearch {
         }
 
         return undefined;
+    }
+
+    async *#archivePins(channels: TextChannel[]) {
+        for (
+            let offset = 0;
+            offset < channels.length;
+            offset += ARCHIVE_SEARCH_CONCURRENCY
+        ) {
+            const batch = channels.slice(
+                offset,
+                offset + ARCHIVE_SEARCH_CONCURRENCY
+            );
+            const lists = await Promise.all(
+                batch.map((channel) => this.pinCache.fetch(channel))
+            );
+
+            for (const { pins } of lists) {
+                yield pins;
+            }
+        }
     }
 }
 
