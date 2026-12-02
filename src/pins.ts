@@ -1,5 +1,6 @@
 import type { APIEmbed, Guild, Message, TextChannel } from "discord.js";
 import { PermissionFlagsBits } from "discord.js";
+import Fuse from "fuse.js";
 import type { ArchivedPin, PinCache } from "./pin-cache.js";
 import { findImage } from "./pin-cache.js";
 import { compareIds, sample, shuffle } from "./utils.js";
@@ -31,78 +32,11 @@ function pinText(content: string): string {
     return content.replaceAll(/`[0-9]{2}:[0-9]{2}` /g, "");
 }
 
-function searchWords(text: string): string[] {
-    return (
-        text
-            .normalize("NFKC")
-            .toLowerCase()
-            .match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
-    );
-}
-
-function oneEditApart(word: string, query: string): boolean {
-    if (query.length < 4 || Math.abs(word.length - query.length) > 1) {
-        return false;
-    }
-
-    let index = 0;
-
-    while (
-        index < Math.min(word.length, query.length) &&
-        word[index] === query[index]
-    ) {
-        index++;
-    }
-
-    if (word.length > query.length) {
-        return word.slice(index + 1) === query.slice(index);
-    }
-
-    if (word.length < query.length) {
-        return word.slice(index) === query.slice(index + 1);
-    }
-
-    return (
-        word.slice(index + 1) === query.slice(index + 1) ||
-        (word[index] === query[index + 1] &&
-            word[index + 1] === query[index] &&
-            word.slice(index + 2) === query.slice(index + 2))
-    );
-}
-
-function phraseDistance(words: string[], phrase: string[]): number {
-    let best = Infinity;
-
-    for (let start = 0; start <= words.length - phrase.length; start++) {
-        let distance = 0;
-
-        for (const [offset, query] of phrase.entries()) {
-            const word = words[start + offset];
-
-            if (word === query) {
-                continue;
-            }
-
-            if (
-                distance === 1 ||
-                word === undefined ||
-                !oneEditApart(word, query)
-            ) {
-                distance = Infinity;
-                break;
-            }
-
-            distance++;
-        }
-
-        if (distance === 0) {
-            return 0;
-        }
-
-        best = Math.min(best, distance);
-    }
-
-    return best;
+function searchText(text: string): string {
+    return text
+        .normalize("NFKC")
+        .replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+        .trim();
 }
 
 function pinEmbed(options: PinEmbedOptions): APIEmbed {
@@ -222,10 +156,10 @@ class PinSearch {
     }
 
     async phrase(guild: Guild, channelId: string, query: string) {
-        const phrase = searchWords(query);
-        const matches: { distance: number; pin: ArchivedPin }[] = [];
+        const phrase = searchText(query);
+        const pins: ArchivedPin[] = [];
 
-        if (phrase.length === 0) {
+        if (phrase === "") {
             return [];
         }
 
@@ -236,32 +170,34 @@ class PinSearch {
                     channel.id === channelId || publicArchiveChannel(channel)
             );
 
-        for await (const pins of this.#archivePins(channels)) {
-            for (const pin of pins) {
-                const words = searchWords(pinText(pin.message.content));
-                const distance = phraseDistance(words, phrase);
-
-                if (distance !== Infinity) {
-                    matches.push({ distance, pin });
-                }
-            }
+        for await (const archive of this.#archivePins(channels)) {
+            pins.push(...archive);
         }
 
-        return matches
-            .sort((left, right) => {
-                if (left.distance !== right.distance) {
-                    return left.distance - right.distance;
-                }
+        // Fuse breaks relevance ties by input order.
+        pins.sort((left, right) => {
+            const newerFirst =
+                right.timestamp.getTime() - left.timestamp.getTime();
 
-                const newerFirst =
-                    right.pin.timestamp.getTime() -
-                    left.pin.timestamp.getTime();
+            return newerFirst === 0
+                ? compareIds(right.message.id, left.message.id)
+                : newerFirst;
+        });
 
-                return newerFirst === 0
-                    ? compareIds(right.pin.message.id, left.pin.message.id)
-                    : newerFirst;
-            })
-            .map(({ pin }) => pin);
+        const fuse = new Fuse(pins, {
+            ignoreFieldNorm: true,
+            ignoreLocation: true,
+            keys: [
+                {
+                    getFn: ({ message }) =>
+                        searchText(pinText(message.content)),
+                    name: "message.content",
+                },
+            ],
+            threshold: 0.4,
+        });
+
+        return fuse.search(phrase).map(({ item }) => item);
     }
 
     async random(
