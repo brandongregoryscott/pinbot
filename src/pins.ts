@@ -9,6 +9,8 @@ const MAX_IMAGE_CHANNEL_ATTEMPTS = 10;
 
 const ARCHIVE_SEARCH_CONCURRENCY = 5;
 
+const MAX_SEARCH_SCORE = 0.15;
+
 const DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
     day: "numeric",
     month: "numeric",
@@ -187,6 +189,7 @@ class PinSearch {
         const fuse = new Fuse(pins, {
             ignoreFieldNorm: true,
             ignoreLocation: true,
+            includeScore: true,
             keys: [
                 {
                     getFn: ({ message }) =>
@@ -194,10 +197,14 @@ class PinSearch {
                     name: "message.content",
                 },
             ],
-            threshold: 0.4,
+            threshold: MAX_SEARCH_SCORE,
         });
 
-        return fuse.search(phrase).map(({ item }) => item);
+        // Fuse can accept a long phrase when only one chunk matches.
+        return fuse
+            .search(phrase)
+            .filter(({ score }) => (score ?? 1) <= MAX_SEARCH_SCORE)
+            .map(({ item }) => item);
     }
 
     async random(
