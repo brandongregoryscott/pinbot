@@ -11,6 +11,7 @@ const HELP_MESSAGE = [
     "Mention me with one of the following commands:",
     "• `r`, `random` — send a random pin",
     "• `ri`, `randomimage` — send a random image pin",
+    "• `search <phrase>`, `search(3) <phrase>` — find one or several matching pins",
     "• `pc`, `pincount`, `count` — count pins in this channel",
     "• `t`, `today` — send a pin from this date in history",
     "• `b`, `battle` — put two random pins head to head",
@@ -24,6 +25,12 @@ const HELP_MESSAGE = [
 const PINBOT_MENTION = /(?<![\w@])@pinbot(?![\w-])/i;
 
 const COMMAND_SEPARATOR = new RegExp(`>|${PINBOT_MENTION.source}`, "i");
+
+const SEARCH_PREFIX = /search(?=\s|\(|$)/i;
+
+const SEARCH_COMMAND = /^search(?:\(([0-9]+)\))?\s+([\s\S]+)$/i;
+
+const MAX_SEARCH_RESULTS = 10;
 
 const DEBUG_MENTIONS = process.env.PINBOT_DEBUG_MENTIONS === "true";
 
@@ -135,9 +142,10 @@ class Pinbot {
         const botId = client.user.id;
         const nativeMention = mentions.users.has(botId);
         const typedMention = PINBOT_MENTION.test(content);
-        const roleMention = mentions.roles.some(
+        const pinbotRoles = mentions.roles.filter(
             ({ name }) => name.toLowerCase() === "pinbot"
         );
+        const roleMention = pinbotRoles.size > 0;
         const context = {
             bot_id: botId,
             channel_id: message.channelId,
@@ -188,8 +196,24 @@ class Pinbot {
             return;
         }
 
+        const botMentions = [
+            PINBOT_MENTION.source,
+            `<@!?${botId}>`,
+            ...pinbotRoles.map(({ id }) => `<@&${id}>`),
+        ];
+        const searchMention = new RegExp(
+            `(?:${botMentions.join("|")})\\s*(${SEARCH_PREFIX.source}[\\s\\S]*)`,
+            "i"
+        );
+        const search = searchMention.exec(content)?.[1];
         const command = (content.split(COMMAND_SEPARATOR).at(-1) ?? "").trim();
-        const dispatch = this.#handler(command);
+        const dispatch: readonly [string, Handler] | undefined =
+            search === undefined
+                ? this.#handler(command)
+                : [
+                      "search",
+                      (request) => this.#searchPins(request, search.trim()),
+                  ];
 
         if (dispatch === undefined) {
             log("[pinbot-mentions] skipped", {
@@ -328,6 +352,53 @@ class Pinbot {
                 }),
             ],
         });
+    }
+
+    async #searchPins(
+        { channel, channelId, guild }: Message<true>,
+        command: string
+    ): Promise<void> {
+        const [, count, phrase] = SEARCH_COMMAND.exec(command) ?? [];
+        const limit = count === undefined ? 1 : Number(count);
+
+        if (phrase === undefined || limit < 1 || limit > MAX_SEARCH_RESULTS) {
+            await channel.send(
+                `Use \`@Pinbot search <phrase>\` or \`@Pinbot search(N) <phrase>\` with N from 1 to ${MAX_SEARCH_RESULTS}.`
+            );
+
+            return;
+        }
+
+        const matches = await this.#search.phrase(guild, channelId, phrase);
+
+        if (matches.length === 0) {
+            await channel.send("No matching pins found.");
+
+            return;
+        }
+
+        const shown = Math.min(limit, matches.length);
+        let summary = `Found ${matches.length} matching pins.`;
+
+        if (shown < matches.length) {
+            summary += ` Showing ${shown}.`;
+
+            if (shown < MAX_SEARCH_RESULTS) {
+                const more = Math.min(matches.length, MAX_SEARCH_RESULTS);
+
+                summary += `\nUse \`@Pinbot search(${more}) <phrase>\` to show more.`;
+            }
+        }
+
+        for (const [index, { message, timestamp }] of matches
+            .slice(0, shown)
+            .entries()) {
+            await channel.send({
+                content:
+                    index === 0 && matches.length > 1 ? summary : undefined,
+                embeds: [pinEmbed({ message, sourceTimestamp: timestamp })],
+            });
+        }
     }
 
     async #today({ channel, guild }: Message<true>): Promise<void> {

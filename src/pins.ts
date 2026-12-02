@@ -2,7 +2,7 @@ import type { APIEmbed, Guild, Message, TextChannel } from "discord.js";
 import { PermissionFlagsBits } from "discord.js";
 import type { ArchivedPin, PinCache } from "./pin-cache.js";
 import { findImage } from "./pin-cache.js";
-import { sample, shuffle } from "./utils.js";
+import { compareIds, sample, shuffle } from "./utils.js";
 
 const MAX_IMAGE_CHANNEL_ATTEMPTS = 10;
 
@@ -27,9 +27,87 @@ type PinEmbedOptions = {
     title?: string;
 };
 
+function pinText(content: string): string {
+    return content.replaceAll(/`[0-9]{2}:[0-9]{2}` /g, "");
+}
+
+function searchWords(text: string): string[] {
+    return (
+        text
+            .normalize("NFKC")
+            .toLowerCase()
+            .match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
+    );
+}
+
+function oneEditApart(word: string, query: string): boolean {
+    if (query.length < 4 || Math.abs(word.length - query.length) > 1) {
+        return false;
+    }
+
+    let index = 0;
+
+    while (
+        index < Math.min(word.length, query.length) &&
+        word[index] === query[index]
+    ) {
+        index++;
+    }
+
+    if (word.length > query.length) {
+        return word.slice(index + 1) === query.slice(index);
+    }
+
+    if (word.length < query.length) {
+        return word.slice(index) === query.slice(index + 1);
+    }
+
+    return (
+        word.slice(index + 1) === query.slice(index + 1) ||
+        (word[index] === query[index + 1] &&
+            word[index + 1] === query[index] &&
+            word.slice(index + 2) === query.slice(index + 2))
+    );
+}
+
+function phraseDistance(words: string[], phrase: string[]): number {
+    let best = Infinity;
+
+    for (let start = 0; start <= words.length - phrase.length; start++) {
+        let distance = 0;
+
+        for (const [offset, query] of phrase.entries()) {
+            const word = words[start + offset];
+
+            if (word === query) {
+                continue;
+            }
+
+            if (
+                distance === 1 ||
+                word === undefined ||
+                !oneEditApart(word, query)
+            ) {
+                distance = Infinity;
+                break;
+            }
+
+            distance++;
+        }
+
+        if (distance === 0) {
+            return 0;
+        }
+
+        best = Math.min(best, distance);
+    }
+
+    return best;
+}
+
 function pinEmbed(options: PinEmbedOptions): APIEmbed {
     const { message, sourceTimestamp, title } = options;
-    const description = message.content.replaceAll(/`[0-9]{2}:[0-9]{2}` /g, "");
+    const description = pinText(message.content);
     const image = findImage(message);
     const embed: APIEmbed = {
         author: {
@@ -65,7 +143,7 @@ function pinEmbed(options: PinEmbedOptions): APIEmbed {
     return embed;
 }
 
-function detectiveArchiveChannel(channel: TextChannel): boolean {
+function publicArchiveChannel(channel: TextChannel): boolean {
     const { everyone } = channel.guild.roles;
     const required =
         PermissionFlagsBits.ViewChannel |
@@ -114,7 +192,7 @@ class PinSearch {
             .channels(guild)
             .filter(
                 (channel) =>
-                    channel.id === channelId || detectiveArchiveChannel(channel)
+                    channel.id === channelId || publicArchiveChannel(channel)
             );
         let answer: ArchivedPin | undefined;
         const years = new Set<number>();
@@ -143,6 +221,49 @@ class PinSearch {
         return { answer, years: [...years] };
     }
 
+    async phrase(guild: Guild, channelId: string, query: string) {
+        const phrase = searchWords(query);
+        const matches: { distance: number; pin: ArchivedPin }[] = [];
+
+        if (phrase.length === 0) {
+            return [];
+        }
+
+        const channels = this.pinCache
+            .channels(guild)
+            .filter(
+                (channel) =>
+                    channel.id === channelId || publicArchiveChannel(channel)
+            );
+
+        for await (const pins of this.#archivePins(channels)) {
+            for (const pin of pins) {
+                const words = searchWords(pinText(pin.message.content));
+                const distance = phraseDistance(words, phrase);
+
+                if (distance !== Infinity) {
+                    matches.push({ distance, pin });
+                }
+            }
+        }
+
+        return matches
+            .sort((left, right) => {
+                if (left.distance !== right.distance) {
+                    return left.distance - right.distance;
+                }
+
+                const newerFirst =
+                    right.pin.timestamp.getTime() -
+                    left.pin.timestamp.getTime();
+
+                return newerFirst === 0
+                    ? compareIds(right.pin.message.id, left.pin.message.id)
+                    : newerFirst;
+            })
+            .map(({ pin }) => pin);
+    }
+
     async random(
         guild: Guild,
         imageOnly = false
@@ -168,24 +289,10 @@ class PinSearch {
         const year = today.getFullYear();
         const historical: ArchivedPin[] = [];
 
-        for (
-            let offset = 0;
-            offset < channels.length;
-            offset += ARCHIVE_SEARCH_CONCURRENCY
-        ) {
-            const batch = channels.slice(
-                offset,
-                offset + ARCHIVE_SEARCH_CONCURRENCY
-            );
-            const lists = await Promise.all(
-                batch.map((channel) => this.pinCache.fetch(channel))
-            );
-
-            for (const { pins } of lists) {
-                for (const pin of pins) {
-                    if (pin.timestamp.getUTCFullYear() !== year) {
-                        historical.push(pin);
-                    }
+        for await (const pins of this.#archivePins(channels)) {
+            for (const pin of pins) {
+                if (pin.timestamp.getUTCFullYear() !== year) {
+                    historical.push(pin);
                 }
             }
         }
@@ -210,6 +317,26 @@ class PinSearch {
         }
 
         return undefined;
+    }
+
+    async *#archivePins(channels: TextChannel[]) {
+        for (
+            let offset = 0;
+            offset < channels.length;
+            offset += ARCHIVE_SEARCH_CONCURRENCY
+        ) {
+            const batch = channels.slice(
+                offset,
+                offset + ARCHIVE_SEARCH_CONCURRENCY
+            );
+            const lists = await Promise.all(
+                batch.map((channel) => this.pinCache.fetch(channel))
+            );
+
+            for (const { pins } of lists) {
+                yield pins;
+            }
+        }
     }
 }
 
